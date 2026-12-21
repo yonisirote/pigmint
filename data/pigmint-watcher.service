@@ -1,0 +1,14 @@
+[Unit]
+Description=Pigmint Cinnamon Wallpaper Theme Watcher
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/pigmint watch
+Restart=on-failure
+RestartSec=3
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pigmint Wallpaper Watcher
+Comment=Automatically update Linux Mint colors whenever the Cinnamon wallpaper changes
+Exec=pigmint watch
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=X-Cinnamon;Cinnamon;

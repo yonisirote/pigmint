@@ -1,0 +1,750 @@
+"""OKLab median-cut + k-means++ wallpaper palette extraction and theme palette construction."""
+
+from __future__ import annotations
+
+import json
+import math
+import tomllib
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from PIL import Image
+
+from pigmint.oklab import (
+    OKLab,
+    RGB,
+    adjust_chroma,
+    adjust_lightness,
+    contrast_ratio,
+    ensure_contrast,
+    hex_to_rgb,
+    mix_oklab,
+    oklab_to_rgb,
+    oklch_to_rgb,
+    pick_on_color,
+    rgb_to_hex,
+    rgb_to_oklab,
+    rgb_to_oklch,
+    shift_hue,
+)
+
+EXTRACT_MODES: Tuple[str, ...] = (
+    "auto",
+    "vibrant",
+    "pastel",
+    "muted",
+    "material",
+    "monochrome",
+    "analogous",
+    "complementary",
+    "triadic",
+)
+
+# Canonical ANSI semantic hue targets in OKLCH degrees
+_SEMANTIC_HUES: Dict[str, float] = {
+    "red": 25.0,
+    "orange": 52.0,
+    "yellow": 92.0,
+    "green": 145.0,
+    "cyan": 196.0,
+    "blue": 255.0,
+    "magenta": 318.0,
+    "brown": 58.0,
+}
+
+
+@dataclass
+class Palette:
+    """Complete color palette for Omarchy-compatible templates and Linux Mint UI surfaces."""
+
+    mode: str  # "dark" | "light"
+    extract_mode: str
+    wallpaper: str
+    surface_tint: float
+    saturation: float
+
+    # Core accents & interaction tokens
+    accent: str
+    secondary: str
+    tertiary: str
+    accent_hover: str
+    accent_active: str
+    on_accent: str
+    selection: str
+    selection_background: str
+    selection_foreground: str
+    cursor: str
+    muted: str
+
+    # Background / foreground hierarchy (Omarchy compatible)
+    background: str
+    dark_background: str
+    darker_background: str
+    lighter_background: str
+    foreground: str
+    dark_foreground: str
+    light_foreground: str
+    bright_foreground: str
+
+    # Linux Mint UI surface elevation tokens
+    panel_bg: str
+    header_bg: str
+    window_bg: str
+    view_bg: str
+    sidebar_bg: str
+    card_bg: str
+    dialog_bg: str
+    border: str
+    folder_body: str
+    folder_tab: str
+    folder_symbol: str
+
+    # Semantic tokens
+    red: str
+    yellow: str
+    orange: str
+    green: str
+    cyan: str
+    blue: str
+    magenta: str
+    brown: str
+    bright_red: str
+    bright_yellow: str
+    bright_green: str
+    bright_cyan: str
+    bright_blue: str
+    bright_magenta: str
+
+    # 16 ANSI terminal colors
+    color0: str
+    color1: str
+    color2: str
+    color3: str
+    color4: str
+    color5: str
+    color6: str
+    color7: str
+    color8: str
+    color9: str
+    color10: str
+    color11: str
+    color12: str
+    color13: str
+    color14: str
+    color15: str
+
+    # Metadata & raw extracted dominant swatches
+    extracted_swatches: List[str] = field(default_factory=list)
+    fg_bg_contrast: float = 0.0
+    on_accent_contrast: float = 0.0
+
+    def to_dict(self) -> Dict[str, object]:
+        """Return a flat dictionary suitable for template rendering."""
+        data = asdict(self)
+        data["is_dark"] = "true" if self.mode == "dark" else "false"
+        return data
+
+    def to_json(self) -> str:
+        """Serialize palette to pretty JSON."""
+        return json.dumps(asdict(self), indent=2) + "\n"
+
+    def to_colors_toml(self) -> str:
+        """Serialize palette to Omarchy-compatible colors.toml format."""
+        lines = [
+            f'mode = "{self.mode}"',
+            f'extract_mode = "{self.extract_mode}"',
+            f'wallpaper = "{self.wallpaper}"',
+            f"surface_tint = {self.surface_tint:.3f}",
+            f"saturation = {self.saturation:.3f}",
+            "",
+            f'accent = "{self.accent}"',
+            f'secondary = "{self.secondary}"',
+            f'tertiary = "{self.tertiary}"',
+            f'selection = "{self.selection}"',
+            f'selection_background = "{self.selection_background}"',
+            f'selection_foreground = "{self.selection_foreground}"',
+            f'cursor = "{self.cursor}"',
+            f'muted = "{self.muted}"',
+            "",
+            f'background = "{self.background}"',
+            f'dark_background = "{self.dark_background}"',
+            f'darker_background = "{self.darker_background}"',
+            f'lighter_background = "{self.lighter_background}"',
+            f'foreground = "{self.foreground}"',
+            f'dark_foreground = "{self.dark_foreground}"',
+            f'light_foreground = "{self.light_foreground}"',
+            f'bright_foreground = "{self.bright_foreground}"',
+            "",
+            f'panel_bg = "{self.panel_bg}"',
+            f'header_bg = "{self.header_bg}"',
+            f'window_bg = "{self.window_bg}"',
+            f'view_bg = "{self.view_bg}"',
+            f'sidebar_bg = "{self.sidebar_bg}"',
+            f'card_bg = "{self.card_bg}"',
+            f'dialog_bg = "{self.dialog_bg}"',
+            f'border = "{self.border}"',
+            f'accent_hover = "{self.accent_hover}"',
+            f'accent_active = "{self.accent_active}"',
+            f'on_accent = "{self.on_accent}"',
+            f'folder_body = "{self.folder_body}"',
+            f'folder_tab = "{self.folder_tab}"',
+            f'folder_symbol = "{self.folder_symbol}"',
+            "",
+            f'red = "{self.red}"',
+            f'yellow = "{self.yellow}"',
+            f'orange = "{self.orange}"',
+            f'green = "{self.green}"',
+            f'cyan = "{self.cyan}"',
+            f'blue = "{self.blue}"',
+            f'magenta = "{self.magenta}"',
+            f'brown = "{self.brown}"',
+            f'bright_red = "{self.bright_red}"',
+            f'bright_yellow = "{self.bright_yellow}"',
+            f'bright_green = "{self.bright_green}"',
+            f'bright_cyan = "{self.bright_cyan}"',
+            f'bright_blue = "{self.bright_blue}"',
+            f'bright_magenta = "{self.bright_magenta}"',
+            "",
+        ]
+        for idx in range(16):
+            lines.append(f'color{idx} = "{getattr(self, f"color{idx}")}"')
+        return "\n".join(lines) + "\n"
+
+    @classmethod
+    def from_colors_toml(cls, text: str) -> "Palette":
+        """Load a Palette back from a colors.toml string."""
+        raw = tomllib.loads(text)
+        mode = str(raw.get("mode", "dark"))
+        accent = str(raw["accent"])
+        background = str(raw["background"])
+        foreground = str(raw["foreground"])
+        return build_palette_from_colors(
+            accent=accent,
+            background_seed=background,
+            mode=mode,
+            extract_mode=str(raw.get("extract_mode", "auto")),
+            wallpaper=str(raw.get("wallpaper", "")),
+            surface_tint=float(raw.get("surface_tint", 0.45)),
+            saturation=float(raw.get("saturation", 1.0)),
+            overrides=raw,
+        )
+
+
+@dataclass
+class _WeightedSample:
+    lab: OKLab
+    rgb: RGB
+    weight: float
+    chroma: float
+
+
+def _sample_image(image_path: str | Path, max_dim: int = 160) -> Tuple[List[_WeightedSample], float]:
+    """Load an image via Pillow, downsample, and convert pixels into weighted OKLab samples."""
+    path = Path(image_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Wallpaper image not found: {path}")
+
+    with Image.open(path) as img:
+        rgb_img = img.convert("RGB")
+        rgb_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        pixels = list(rgb_img.get_flattened_data() if hasattr(rgb_img, "get_flattened_data") else rgb_img.getdata())
+
+    if not pixels:
+        raise ValueError(f"Image has no pixels: {path}")
+
+    samples: List[_WeightedSample] = []
+    lightness_sum = 0.0
+    for rgb in pixels:
+        L, a, b = rgb_to_oklab(rgb)
+        lightness_sum += L
+        C = math.hypot(a, b)
+        # De-emphasize extreme near-black / near-white noise while boosting saturated focal colors
+        extremity = 1.0
+        if L < 0.08 or L > 0.96:
+            extremity = 0.25
+        weight = extremity * (0.35 + min(1.0, C * 6.5) ** 1.4 * 2.4)
+        samples.append(_WeightedSample(lab=(L, a, b), rgb=rgb, weight=weight, chroma=C))
+
+    mean_L = lightness_sum / len(pixels)
+    return samples, mean_L
+
+
+def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 12) -> List[Tuple[OKLab, float]]:
+    """Run weighted OKLab median-cut quantization returning [(center_lab, total_weight)]."""
+    if not samples:
+        return [((0.5, 0.0, 0.0), 1.0)]
+
+    buckets: List[List[_WeightedSample]] = [samples]
+
+    while len(buckets) < target_clusters:
+        # Pick bucket with largest weighted spread
+        best_idx = -1
+        best_score = -1.0
+        best_axis = 0
+        for idx, bucket in enumerate(buckets):
+            if len(bucket) < 2:
+                continue
+            Ls = [s.lab[0] for s in bucket]
+            as_ = [s.lab[1] for s in bucket]
+            bs = [s.lab[2] for s in bucket]
+            ranges = (max(Ls) - min(Ls), max(as_) - min(as_), max(bs) - min(bs))
+            axis = max(range(3), key=lambda k: ranges[k])
+            total_w = sum(s.weight for s in bucket)
+            score = ranges[axis] * math.sqrt(total_w)
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+                best_axis = axis
+
+        if best_idx < 0 or best_score <= 1e-6:
+            break
+
+        bucket = buckets.pop(best_idx)
+        bucket.sort(key=lambda s: s.lab[best_axis])
+        half_w = sum(s.weight for s in bucket) * 0.5
+        acc = 0.0
+        split_at = len(bucket) // 2
+        for i, s in enumerate(bucket):
+            acc += s.weight
+            if acc >= half_w and 0 < i < len(bucket):
+                split_at = i
+                break
+        if split_at == 0:
+            split_at = 1
+        buckets.append(bucket[:split_at])
+        buckets.append(bucket[split_at:])
+
+    # 3 iterations of k-means refinement for crisp perceptual centroids
+    centers: List[OKLab] = []
+    for bucket in buckets:
+        tw = sum(s.weight for s in bucket) or 1.0
+        centers.append(
+            (
+                sum(s.lab[0] * s.weight for s in bucket) / tw,
+                sum(s.lab[1] * s.weight for s in bucket) / tw,
+                sum(s.lab[2] * s.weight for s in bucket) / tw,
+            )
+        )
+
+    # Subsample up to 2400 pixels for fast k-means refinement
+    step = max(1, len(samples) // 2400)
+    k_samples = samples[::step]
+    final_weights = [0.0] * len(centers)
+
+    for _ in range(3):
+        sums = [(0.0, 0.0, 0.0) for _ in centers]
+        weights = [0.0 for _ in centers]
+        for s in k_samples:
+            L, a, b = s.lab
+            best_c = 0
+            best_d = 1e9
+            for ci, (cL, ca, cb) in enumerate(centers):
+                d = (L - cL) ** 2 + (a - ca) ** 2 + (b - cb) ** 2
+                if d < best_d:
+                    best_d = d
+                    best_c = ci
+            w = s.weight
+            weights[best_c] += w
+            prev = sums[best_c]
+            sums[best_c] = (prev[0] + L * w, prev[1] + a * w, prev[2] + b * w)
+        new_centers: List[OKLab] = []
+        for ci, c in enumerate(centers):
+            if weights[ci] > 1e-6:
+                w = weights[ci]
+                new_centers.append((sums[ci][0] / w, sums[ci][1] / w, sums[ci][2] / w))
+            else:
+                new_centers.append(c)
+        centers = new_centers
+        final_weights = weights
+
+    pairs = list(zip(centers, final_weights))
+    pairs.sort(key=lambda item: item[1], reverse=True)
+    return pairs
+
+
+def _hue_dist(h1: float, h2: float) -> float:
+    d = abs((h1 - h2) % 360.0)
+    return min(d, 360.0 - d)
+
+
+def _score_accent_cluster(lab: OKLab, weight: float, extract_mode: str) -> float:
+    L, a, b = lab
+    C = math.hypot(a, b)
+    # Penalize near-pure black, near-pure white, and mud
+    lightness_fit = max(0.15, 1.0 - abs(L - 0.60) * 1.4)
+    if extract_mode == "vibrant":
+        return weight * (C**1.5) * lightness_fit
+    if extract_mode == "pastel":
+        return weight * (C**0.9) * max(0.2, 1.0 - abs(L - 0.72) * 1.5)
+    if extract_mode == "muted":
+        return weight * math.sqrt(max(C, 0.01)) * lightness_fit
+    return weight * (0.04 + C * 4.5) * lightness_fit
+
+
+def _apply_extract_style(hex_color: str, extract_mode: str, saturation: float, is_dark: bool) -> str:
+    """Shape an accent color according to the requested extraction mode & saturation."""
+    L, C, H = rgb_to_oklch(hex_to_rgb(hex_color))
+    C = max(0.03, C * saturation)
+
+    if extract_mode == "vibrant":
+        C = min(0.27, max(C * 1.25, 0.14))
+        L = 0.68 if is_dark else 0.52
+    elif extract_mode == "pastel":
+        C = min(0.14, max(0.06, C * 0.75))
+        L = 0.78 if is_dark else 0.60
+    elif extract_mode == "muted":
+        C = min(0.11, max(0.04, C * 0.62))
+        L = 0.66 if is_dark else 0.48
+    elif extract_mode == "material":
+        C = min(0.20, max(0.10, C * 1.05))
+        L = 0.68 if is_dark else 0.48
+    elif extract_mode == "monochrome":
+        C = min(0.045, max(0.015, C * 0.25))
+        L = 0.72 if is_dark else 0.44
+    else:
+        C = min(0.23, max(0.09, C))
+        L = max(0.56, min(0.76, L)) if is_dark else max(0.40, min(0.56, L))
+
+    return rgb_to_hex(oklch_to_rgb((L, C, H)))
+
+
+def _pick_harmonious_accents(
+    primary: str,
+    clusters: List[Tuple[OKLab, float]],
+    extract_mode: str,
+    saturation: float,
+    is_dark: bool,
+) -> Tuple[str, str, str]:
+    """Select primary, secondary, tertiary accents using wallpaper clusters or color harmony."""
+    L_p, C_p, H_p = rgb_to_oklch(hex_to_rgb(primary))
+
+    if extract_mode == "monochrome":
+        sec = rgb_to_hex(oklch_to_rgb((max(0.35, min(0.85, L_p + (0.08 if is_dark else -0.08))), C_p * 0.7, H_p)))
+        ter = rgb_to_hex(oklch_to_rgb((max(0.35, min(0.85, L_p - (0.08 if is_dark else -0.08))), C_p * 0.5, H_p)))
+        return primary, sec, ter
+    if extract_mode == "analogous":
+        return primary, shift_hue(primary, 32.0), shift_hue(primary, -32.0)
+    if extract_mode == "complementary":
+        return primary, shift_hue(primary, 180.0), shift_hue(primary, 30.0)
+    if extract_mode == "triadic":
+        return primary, shift_hue(primary, 120.0), shift_hue(primary, 240.0)
+
+    # For image-driven modes, look for distinct vibrant clusters at least 28deg away
+    candidates: List[str] = []
+    for lab, _w in clusters:
+        hex_c = rgb_to_hex(oklab_to_rgb(lab))
+        _, c_c, h_c = rgb_to_oklch(hex_to_rgb(hex_c))
+        if c_c < 0.035:
+            continue
+        if _hue_dist(h_c, H_p) >= 28.0 and all(
+            _hue_dist(h_c, rgb_to_oklch(hex_to_rgb(prev))[2]) >= 28.0 for prev in candidates
+        ):
+            candidates.append(_apply_extract_style(hex_c, extract_mode, saturation, is_dark))
+        if len(candidates) >= 2:
+            break
+
+    sec = candidates[0] if len(candidates) >= 1 else shift_hue(primary, 36.0)
+    ter = candidates[1] if len(candidates) >= 2 else shift_hue(primary, -42.0)
+    return primary, sec, ter
+
+
+def _build_ansi_palette(
+    accent: str,
+    clusters: List[Tuple[OKLab, float]],
+    background: str,
+    foreground: str,
+    dark_bg: str,
+    lighter_bg: str,
+    dark_fg: str,
+    light_fg: str,
+    bright_fg: str,
+    is_dark: bool,
+    saturation: float,
+    extract_mode: str,
+) -> Dict[str, str]:
+    """Build harmonized, contrast-checked semantic + 16-color ANSI palette."""
+    cluster_lch = [rgb_to_oklch(oklab_to_rgb(lab)) for lab, _ in clusters]
+    _, C_acc, _ = rgb_to_oklch(hex_to_rgb(accent))
+    base_chroma = max(0.08, min(0.19, C_acc * 0.88 * saturation))
+    if extract_mode == "pastel":
+        base_chroma = min(0.13, base_chroma * 0.8)
+    elif extract_mode == "muted":
+        base_chroma = min(0.10, base_chroma * 0.65)
+    elif extract_mode == "monochrome":
+        base_chroma = min(0.06, base_chroma * 0.45)
+
+    target_L = 0.72 if is_dark else 0.46
+    bright_L = 0.80 if is_dark else 0.38
+    min_ansi_contrast = 4.5
+
+    semantics: Dict[str, str] = {}
+    brights: Dict[str, str] = {}
+
+    for name, canonical_h in _SEMANTIC_HUES.items():
+        # Gently pull canonical hue toward nearby wallpaper cluster if one exists within 30 deg
+        chosen_h = canonical_h
+        for _, c_c, c_h in cluster_lch:
+            if c_c >= 0.04 and _hue_dist(c_h, canonical_h) <= 28.0:
+                # Blend 35% toward image hue so semantic meaning stays recognizable
+                diff = ((c_h - canonical_h + 540.0) % 360.0) - 180.0
+                chosen_h = (canonical_h + diff * 0.35) % 360.0
+                break
+
+        chroma = base_chroma * (0.55 if name == "brown" else 1.0)
+        base_hex = rgb_to_hex(oklch_to_rgb((target_L, chroma, chosen_h)))
+        base_hex = ensure_contrast(base_hex, background, min_ratio=min_ansi_contrast, prefer_lighter=is_dark)
+        semantics[name] = base_hex
+
+        if name not in ("orange", "brown"):
+            br_hex = rgb_to_hex(oklch_to_rgb((bright_L, min(0.24, chroma * 1.15), chosen_h)))
+            br_hex = ensure_contrast(br_hex, background, min_ratio=min_ansi_contrast, prefer_lighter=is_dark)
+            brights[f"bright_{name}"] = br_hex
+
+    result: Dict[str, str] = {}
+    result.update(semantics)
+    result.update(brights)
+
+    if is_dark:
+        c0 = dark_bg
+        c8 = ensure_contrast(mix_oklab(background, foreground, 0.45), background, min_ratio=2.8, prefer_lighter=True)
+        c7 = dark_fg
+        c15 = bright_fg
+    else:
+        c0 = foreground
+        c8 = ensure_contrast(mix_oklab(background, foreground, 0.52), background, min_ratio=3.2, prefer_lighter=False)
+        c7 = lighter_bg
+        c15 = background
+
+    result["color0"] = c0
+    result["color1"] = semantics["red"]
+    result["color2"] = semantics["green"]
+    result["color3"] = semantics["yellow"]
+    result["color4"] = semantics["blue"]
+    result["color5"] = semantics["magenta"]
+    result["color6"] = semantics["cyan"]
+    result["color7"] = c7
+    result["color8"] = c8
+    result["color9"] = brights["bright_red"]
+    result["color10"] = brights["bright_green"]
+    result["color11"] = brights["bright_yellow"]
+    result["color12"] = brights["bright_blue"]
+    result["color13"] = brights["bright_magenta"]
+    result["color14"] = brights["bright_cyan"]
+    result["color15"] = c15
+    return result
+
+
+def build_palette_from_colors(
+    accent: str,
+    background_seed: str,
+    mode: str = "dark",
+    extract_mode: str = "auto",
+    wallpaper: str = "",
+    surface_tint: float = 0.45,
+    saturation: float = 1.0,
+    clusters: Optional[List[Tuple[OKLab, float]]] = None,
+    extracted_swatches: Optional[List[str]] = None,
+    overrides: Optional[Dict[str, object]] = None,
+) -> Palette:
+    """Construct a complete, WCAG-verified Palette from accent and surface seed colors."""
+    is_dark = mode != "light"
+    tint = max(0.0, min(1.0, float(surface_tint)))
+    sat = max(0.2, min(1.8, float(saturation)))
+    clusters = clusters or []
+
+    _, _, H_bg = rgb_to_oklch(hex_to_rgb(background_seed))
+    _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent))
+    _, C_seed, _ = rgb_to_oklch(hex_to_rgb(background_seed))
+
+    # If background seed is essentially gray, inherit subtle hue from accent
+    surface_hue = H_bg if C_seed >= 0.015 else H_acc
+    surface_chroma = min(0.036, (0.008 + 0.028 * tint) * max(0.3, min(1.3, sat)))
+
+    if is_dark:
+        bg_L = 0.175
+        background = rgb_to_hex(oklch_to_rgb((bg_L, surface_chroma, surface_hue)))
+        dark_background = rgb_to_hex(oklch_to_rgb((0.140, surface_chroma * 0.9, surface_hue)))
+        darker_background = rgb_to_hex(oklch_to_rgb((0.105, surface_chroma * 0.8, surface_hue)))
+        lighter_background = rgb_to_hex(oklch_to_rgb((0.235, surface_chroma * 1.1, surface_hue)))
+
+        panel_bg = rgb_to_hex(oklch_to_rgb((0.152, surface_chroma * 0.95, surface_hue)))
+        header_bg = rgb_to_hex(oklch_to_rgb((0.188, surface_chroma * 1.0, surface_hue)))
+        window_bg = background
+        view_bg = rgb_to_hex(oklch_to_rgb((0.158, surface_chroma * 0.9, surface_hue)))
+        sidebar_bg = rgb_to_hex(oklch_to_rgb((0.165, surface_chroma * 0.98, surface_hue)))
+        card_bg = rgb_to_hex(oklch_to_rgb((0.222, surface_chroma * 1.05, surface_hue)))
+        dialog_bg = rgb_to_hex(oklch_to_rgb((0.245, surface_chroma * 1.05, surface_hue)))
+        border = rgb_to_hex(oklch_to_rgb((0.295, surface_chroma * 1.0, surface_hue)))
+
+        fg_seed = rgb_to_hex(oklch_to_rgb((0.915, min(0.014, surface_chroma * 0.45), surface_hue)))
+        foreground = ensure_contrast(fg_seed, background, min_ratio=7.5, prefer_lighter=True)
+        dark_foreground = ensure_contrast(
+            rgb_to_hex(oklch_to_rgb((0.72, min(0.015, surface_chroma * 0.5), surface_hue))),
+            background,
+            min_ratio=4.6,
+            prefer_lighter=True,
+        )
+        light_foreground = ensure_contrast(adjust_lightness(foreground, 0.03), background, min_ratio=9.0, prefer_lighter=True)
+        bright_foreground = ensure_contrast("#f8fafc", background, min_ratio=10.0, prefer_lighter=True)
+    else:
+        bg_L = 0.962
+        background = rgb_to_hex(oklch_to_rgb((bg_L, surface_chroma * 0.55, surface_hue)))
+        dark_background = rgb_to_hex(oklch_to_rgb((0.920, surface_chroma * 0.68, surface_hue)))
+        darker_background = rgb_to_hex(oklch_to_rgb((0.880, surface_chroma * 0.75, surface_hue)))
+        lighter_background = rgb_to_hex(oklch_to_rgb((0.988, surface_chroma * 0.35, surface_hue)))
+
+        panel_bg = rgb_to_hex(oklch_to_rgb((0.934, surface_chroma * 0.68, surface_hue)))
+        header_bg = rgb_to_hex(oklch_to_rgb((0.942, surface_chroma * 0.62, surface_hue)))
+        window_bg = background
+        view_bg = lighter_background
+        sidebar_bg = rgb_to_hex(oklch_to_rgb((0.938, surface_chroma * 0.65, surface_hue)))
+        card_bg = rgb_to_hex(oklch_to_rgb((0.982, surface_chroma * 0.40, surface_hue)))
+        dialog_bg = lighter_background
+        border = rgb_to_hex(oklch_to_rgb((0.825, surface_chroma * 0.75, surface_hue)))
+
+        fg_seed = rgb_to_hex(oklch_to_rgb((0.225, min(0.018, surface_chroma * 0.6), surface_hue)))
+        foreground = ensure_contrast(fg_seed, background, min_ratio=7.5, prefer_lighter=False)
+        dark_foreground = ensure_contrast(
+            rgb_to_hex(oklch_to_rgb((0.43, min(0.018, surface_chroma * 0.6), surface_hue))),
+            background,
+            min_ratio=4.6,
+            prefer_lighter=False,
+        )
+        light_foreground = ensure_contrast(adjust_lightness(foreground, -0.04), background, min_ratio=9.0, prefer_lighter=False)
+        bright_foreground = ensure_contrast("#0b0d12", background, min_ratio=10.0, prefer_lighter=False)
+
+    # Ensure accent stands out clearly against background (at least 3.2:1 UI contrast)
+    accent = ensure_contrast(accent, background, min_ratio=3.4, prefer_lighter=is_dark)
+    primary, secondary, tertiary = _pick_harmonious_accents(accent, clusters, extract_mode, sat, is_dark)
+    secondary = ensure_contrast(secondary, background, min_ratio=3.2, prefer_lighter=is_dark)
+    tertiary = ensure_contrast(tertiary, background, min_ratio=3.2, prefer_lighter=is_dark)
+
+    on_accent = pick_on_color(primary, min_ratio=4.5)
+    accent_hover = adjust_lightness(primary, 0.06 if is_dark else -0.06)
+    accent_active = adjust_lightness(primary, -0.06 if is_dark else -0.11)
+
+    selection = mix_oklab(background, primary, 0.28 if is_dark else 0.22)
+    selection_background = primary
+    selection_foreground = on_accent
+    cursor = primary
+    muted = mix_oklab(background, foreground, 0.45)
+
+    # Mint folder colors harmonized with accent
+    L_acc, C_a, H_a = rgb_to_oklch(hex_to_rgb(primary))
+    folder_body = rgb_to_hex(oklch_to_rgb((max(0.50, min(0.72, L_acc)), min(0.20, max(0.06, C_a * 0.92)), H_a)))
+    folder_tab = adjust_lightness(folder_body, -0.11)
+    folder_symbol = adjust_lightness(folder_body, -0.24)
+
+    ansi = _build_ansi_palette(
+        accent=primary,
+        clusters=clusters,
+        background=background,
+        foreground=foreground,
+        dark_bg=dark_background,
+        lighter_bg=lighter_background,
+        dark_fg=dark_foreground,
+        light_fg=light_foreground,
+        bright_fg=bright_foreground,
+        is_dark=is_dark,
+        saturation=sat,
+        extract_mode=extract_mode,
+    )
+
+    data: Dict[str, object] = {
+        "mode": "dark" if is_dark else "light",
+        "extract_mode": extract_mode,
+        "wallpaper": wallpaper,
+        "surface_tint": round(tint, 3),
+        "saturation": round(sat, 3),
+        "accent": primary,
+        "secondary": secondary,
+        "tertiary": tertiary,
+        "accent_hover": accent_hover,
+        "accent_active": accent_active,
+        "on_accent": on_accent,
+        "selection": selection,
+        "selection_background": selection_background,
+        "selection_foreground": selection_foreground,
+        "cursor": cursor,
+        "muted": muted,
+        "background": background,
+        "dark_background": dark_background,
+        "darker_background": darker_background,
+        "lighter_background": lighter_background,
+        "foreground": foreground,
+        "dark_foreground": dark_foreground,
+        "light_foreground": light_foreground,
+        "bright_foreground": bright_foreground,
+        "panel_bg": panel_bg,
+        "header_bg": header_bg,
+        "window_bg": window_bg,
+        "view_bg": view_bg,
+        "sidebar_bg": sidebar_bg,
+        "card_bg": card_bg,
+        "dialog_bg": dialog_bg,
+        "border": border,
+        "folder_body": folder_body,
+        "folder_tab": folder_tab,
+        "folder_symbol": folder_symbol,
+        **ansi,
+    }
+
+    if overrides:
+        for key, val in overrides.items():
+            if key in data and isinstance(val, str) and val.startswith("#"):
+                data[key] = val.lower()
+
+    data["extracted_swatches"] = extracted_swatches or [primary, secondary, tertiary, background, foreground]
+    data["fg_bg_contrast"] = round(contrast_ratio(str(data["foreground"]), str(data["background"])), 2)
+    data["on_accent_contrast"] = round(contrast_ratio(str(data["on_accent"]), str(data["accent"])), 2)
+
+    return Palette(**data)  # type: ignore[arg-type]
+
+
+def extract_palette(
+    image_path: str | Path,
+    mode: str = "auto",
+    extract_mode: str = "auto",
+    surface_tint: float = 0.45,
+    saturation: float = 1.0,
+    accent_override: Optional[str] = None,
+) -> Palette:
+    """Extract a complete, contrast-guaranteed Palette from a wallpaper image."""
+    if extract_mode not in EXTRACT_MODES:
+        raise ValueError(f"Unknown extract_mode {extract_mode!r}; expected one of {EXTRACT_MODES}")
+    if mode not in ("auto", "dark", "light"):
+        raise ValueError(f"Unknown mode {mode!r}; expected 'auto', 'dark', or 'light'")
+
+    abs_wallpaper = str(Path(image_path).expanduser().resolve())
+    samples, mean_L = _sample_image(abs_wallpaper)
+    clusters = _median_cut_oklab(samples, target_clusters=12)
+
+    resolved_mode = mode
+    if resolved_mode == "auto":
+        resolved_mode = "light" if mean_L >= 0.62 else "dark"
+    is_dark = resolved_mode == "dark"
+
+    swatches = [rgb_to_hex(oklab_to_rgb(lab)) for lab, _ in clusters[:8]]
+
+    # Choose dominant background hue seed from largest weight cluster
+    bg_seed = rgb_to_hex(oklab_to_rgb(clusters[0][0]))
+
+    if accent_override:
+        accent_hex = rgb_to_hex(hex_to_rgb(accent_override))
+    else:
+        best_lab, _ = max(clusters, key=lambda item: _score_accent_cluster(item[0], item[1], extract_mode))
+        raw_accent = rgb_to_hex(oklab_to_rgb(best_lab))
+        accent_hex = _apply_extract_style(raw_accent, extract_mode, saturation, is_dark)
+
+    return build_palette_from_colors(
+        accent=accent_hex,
+        background_seed=bg_seed,
+        mode=resolved_mode,
+        extract_mode=extract_mode,
+        wallpaper=abs_wallpaper,
+        surface_tint=surface_tint,
+        saturation=saturation,
+        clusters=clusters,
+        extracted_swatches=swatches,
+    )

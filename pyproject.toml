@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pigmint"
+version = "0.1.0"
+description = "Dynamic wallpaper-to-system theme generator for Linux Mint Cinnamon (inspired by Omarchy & Aether)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+pigmint = "pigmint.cli:main"
+pigmint-gui = "pigmint.gui:main"
+
+[tool.setuptools.packages.find]
+include = ["pigmint*"]
+
+[tool.setuptools.package-data]
+pigmint = ["builtin_templates/*.tpl"]
+
+[tool.pytest.ini_options]
+markers = [
+    "mint_e2e: End-to-end tests inside the Linux Mint 22.3 Cinnamon Docker container",
+]

@@ -1,0 +1,90 @@
+"""Configuration management for Pigmint (~/.config/pigmint/config.toml)."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict
+
+from pigmint.palette import EXTRACT_MODES
+
+DEFAULT_TARGETS: Dict[str, bool] = {
+    "wallpaper": True,
+    "cinnamon_gtk": True,
+    "icons": True,
+    "xed": True,
+    "terminals": True,
+    "firefox": True,
+    "chromium": True,
+    "vscode": True,
+    "apps": True,
+}
+
+
+@dataclass
+class PigmintConfig:
+    """User configuration persisted in ~/.config/pigmint/config.toml."""
+
+    mode: str = "auto"  # "auto" | "dark" | "light"
+    extract_mode: str = "auto"
+    surface_tint: float = 0.45
+    saturation: float = 1.0
+    watch_debounce_ms: int = 400
+    osc_broadcast: bool = False
+    targets: Dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_TARGETS))
+
+    def validate(self) -> "PigmintConfig":
+        if self.mode not in ("auto", "dark", "light"):
+            self.mode = "auto"
+        if self.extract_mode not in EXTRACT_MODES:
+            self.extract_mode = "auto"
+        self.surface_tint = max(0.0, min(1.0, float(self.surface_tint)))
+        self.saturation = max(0.2, min(1.8, float(self.saturation)))
+        self.watch_debounce_ms = max(100, min(10000, int(self.watch_debounce_ms)))
+        merged = dict(DEFAULT_TARGETS)
+        merged.update({k: bool(v) for k, v in self.targets.items() if k in DEFAULT_TARGETS})
+        self.targets = merged
+        return self
+
+    def to_toml(self) -> str:
+        lines = [
+            f'mode = "{self.mode}"',
+            f'extract_mode = "{self.extract_mode}"',
+            f"surface_tint = {self.surface_tint:.2f}",
+            f"saturation = {self.saturation:.2f}",
+            f"watch_debounce_ms = {self.watch_debounce_ms}",
+            f"osc_broadcast = {'true' if self.osc_broadcast else 'false'}",
+            "",
+            "[targets]",
+        ]
+        for key, enabled in self.targets.items():
+            lines.append(f"{key} = {'true' if enabled else 'false'}")
+        return "\n".join(lines) + "\n"
+
+    def save(self, path: Path) -> None:
+        self.validate()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.pigmint-tmp")
+        tmp.write_text(self.to_toml(), encoding="utf-8")
+        tmp.replace(path)
+
+    @classmethod
+    def load(cls, path: Path) -> "PigmintConfig":
+        if not path.is_file():
+            return cls().validate()
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        targets = dict(DEFAULT_TARGETS)
+        if isinstance(raw.get("targets"), dict):
+            for k, v in raw["targets"].items():
+                if k in targets:
+                    targets[k] = bool(v)
+        return cls(
+            mode=str(raw.get("mode", "auto")),
+            extract_mode=str(raw.get("extract_mode", "auto")),
+            surface_tint=float(raw.get("surface_tint", 0.45)),
+            saturation=float(raw.get("saturation", 1.0)),
+            watch_debounce_ms=int(raw.get("watch_debounce_ms", 400)),
+            osc_broadcast=bool(raw.get("osc_broadcast", False)),
+            targets=targets,
+        ).validate()

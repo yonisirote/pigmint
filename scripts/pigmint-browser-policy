@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Privileged helper to write or clear Chromium/Helium/Chrome/Brave/Edge BrowserThemeColor policies.
+# Validates strict arguments so it is safe under tightly scoped sudoers rules.
+
+if (( EUID == 0 )); then
+    export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+fi
+
+POLICY_DIRS=(
+    /etc/chromium/policies/managed
+    /etc/helium/policies/managed
+    /etc/opt/chrome/policies/managed
+    /etc/brave/policies/managed
+    /etc/opt/edge/policies/managed
+)
+
+if (( $# == 1 )) && [[ "$1" == "--clear" ]]; then
+    for dir in "${POLICY_DIRS[@]}"; do
+        [[ -d "$dir" && ! -L "$dir" ]] || continue
+        rm -f -- "$dir/pigmint-color.json"
+    done
+    exit 0
+fi
+
+if (( $# < 1 || $# > 2 )); then
+    echo "Usage: pigmint-browser-policy <rrggbb> [dark|light] | --clear" >&2
+    exit 1
+fi
+
+COLOR="$1"
+SCHEME="${2:-dark}"
+
+if [[ ! "$COLOR" =~ ^[0-9a-f]{6}$ ]]; then
+    echo "pigmint-browser-policy: expected six lowercase hex digits, got '$COLOR'" >&2
+    exit 1
+fi
+
+if [[ "$SCHEME" != "dark" && "$SCHEME" != "light" ]]; then
+    echo "pigmint-browser-policy: scheme must be 'dark' or 'light'" >&2
+    exit 1
+fi
+
+JSON_PAYLOAD="{\"BrowserThemeColor\": \"#${COLOR}\", \"BrowserColorScheme\": \"${SCHEME}\"}"
+
+for dir in "${POLICY_DIRS[@]}"; do
+    [[ -d "$dir" && ! -L "$dir" ]] || continue
+    tmp="$(mktemp "$dir/.pigmint-color.XXXXXX")"
+    printf '%s\n' "$JSON_PAYLOAD" > "$tmp"
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$dir/pigmint-color.json"
+done

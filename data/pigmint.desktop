@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pigmint Theme Studio
+GenericName=Wallpaper Theme Generator
+Comment=Generate a system-wide Linux Mint theme from your desktop wallpaper
+Exec=pigmint-gui
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=theme;wallpaper;colors;cinnamon;mint;
+StartupNotify=true
