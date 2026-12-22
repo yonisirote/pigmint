@@ -14,9 +14,9 @@
   <style name="draw-spaces"                 foreground="{{ muted }}"/>
   <style name="background-pattern"          background="{{ dark_background }}"/>
   <style name="bracket-match"               foreground="{{ on_accent }}" background="{{ accent }}" bold="true"/>
-  <style name="bracket-mismatch"            foreground="{{ on_accent }}" background="{{ red }}" bold="true"/>
+  <style name="bracket-mismatch"            foreground="#ffffff" background="{{ red }}" bold="true"/>
   <style name="right-margin"                foreground="{{ border }}" background="{{ border }}"/>
-  <style name="search-match"                foreground="{{ background }}" background="{{ yellow }}"/>
+  <style name="search-match"                foreground="#111111" background="{{ yellow }}"/>
 
   <!-- Comments & Diagnostics -->
   <style name="def:comment"                 foreground="{{ dark_foreground }}" italic="true"/>

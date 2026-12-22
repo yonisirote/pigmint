@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import math
-import tomllib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PIL import Image
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (Linux Mint 21)
+    import tomli as tomllib  # type: ignore[no-redef]
+
+from PIL import Image, ImageOps
 
 from pigmint.oklab import (
     OKLab,
@@ -151,70 +155,82 @@ class Palette:
 
     def to_colors_toml(self) -> str:
         """Serialize palette to Omarchy-compatible colors.toml format."""
+        def q(value: object) -> str:
+            return json.dumps(str(value))
+
         lines = [
-            f'mode = "{self.mode}"',
-            f'extract_mode = "{self.extract_mode}"',
-            f'wallpaper = "{self.wallpaper}"',
+            f"mode = {q(self.mode)}",
+            f"extract_mode = {q(self.extract_mode)}",
+            f"wallpaper = {q(self.wallpaper)}",
             f"surface_tint = {self.surface_tint:.3f}",
             f"saturation = {self.saturation:.3f}",
             "",
-            f'accent = "{self.accent}"',
-            f'secondary = "{self.secondary}"',
-            f'tertiary = "{self.tertiary}"',
-            f'selection = "{self.selection}"',
-            f'selection_background = "{self.selection_background}"',
-            f'selection_foreground = "{self.selection_foreground}"',
-            f'cursor = "{self.cursor}"',
-            f'muted = "{self.muted}"',
+            f"accent = {q(self.accent)}",
+            f"secondary = {q(self.secondary)}",
+            f"tertiary = {q(self.tertiary)}",
+            f"accent_hover = {q(self.accent_hover)}",
+            f"accent_active = {q(self.accent_active)}",
+            f"on_accent = {q(self.on_accent)}",
+            f"selection = {q(self.selection)}",
+            f"selection_background = {q(self.selection_background)}",
+            f"selection_foreground = {q(self.selection_foreground)}",
+            f"cursor = {q(self.cursor)}",
+            f"muted = {q(self.muted)}",
             "",
-            f'background = "{self.background}"',
-            f'dark_background = "{self.dark_background}"',
-            f'darker_background = "{self.darker_background}"',
-            f'lighter_background = "{self.lighter_background}"',
-            f'foreground = "{self.foreground}"',
-            f'dark_foreground = "{self.dark_foreground}"',
-            f'light_foreground = "{self.light_foreground}"',
-            f'bright_foreground = "{self.bright_foreground}"',
+            f"background = {q(self.background)}",
+            f"dark_background = {q(self.dark_background)}",
+            f"darker_background = {q(self.darker_background)}",
+            f"lighter_background = {q(self.lighter_background)}",
+            f"foreground = {q(self.foreground)}",
+            f"dark_foreground = {q(self.dark_foreground)}",
+            f"light_foreground = {q(self.light_foreground)}",
+            f"bright_foreground = {q(self.bright_foreground)}",
             "",
-            f'panel_bg = "{self.panel_bg}"',
-            f'header_bg = "{self.header_bg}"',
-            f'window_bg = "{self.window_bg}"',
-            f'view_bg = "{self.view_bg}"',
-            f'sidebar_bg = "{self.sidebar_bg}"',
-            f'card_bg = "{self.card_bg}"',
-            f'dialog_bg = "{self.dialog_bg}"',
-            f'border = "{self.border}"',
-            f'accent_hover = "{self.accent_hover}"',
-            f'accent_active = "{self.accent_active}"',
-            f'on_accent = "{self.on_accent}"',
-            f'folder_body = "{self.folder_body}"',
-            f'folder_tab = "{self.folder_tab}"',
-            f'folder_symbol = "{self.folder_symbol}"',
+            f"panel_bg = {q(self.panel_bg)}",
+            f"header_bg = {q(self.header_bg)}",
+            f"window_bg = {q(self.window_bg)}",
+            f"view_bg = {q(self.view_bg)}",
+            f"sidebar_bg = {q(self.sidebar_bg)}",
+            f"card_bg = {q(self.card_bg)}",
+            f"dialog_bg = {q(self.dialog_bg)}",
+            f"border = {q(self.border)}",
+            f"folder_body = {q(self.folder_body)}",
+            f"folder_tab = {q(self.folder_tab)}",
+            f"folder_symbol = {q(self.folder_symbol)}",
             "",
-            f'red = "{self.red}"',
-            f'yellow = "{self.yellow}"',
-            f'orange = "{self.orange}"',
-            f'green = "{self.green}"',
-            f'cyan = "{self.cyan}"',
-            f'blue = "{self.blue}"',
-            f'magenta = "{self.magenta}"',
-            f'brown = "{self.brown}"',
-            f'bright_red = "{self.bright_red}"',
-            f'bright_yellow = "{self.bright_yellow}"',
-            f'bright_green = "{self.bright_green}"',
-            f'bright_cyan = "{self.bright_cyan}"',
-            f'bright_blue = "{self.bright_blue}"',
-            f'bright_magenta = "{self.bright_magenta}"',
+            f"red = {q(self.red)}",
+            f"yellow = {q(self.yellow)}",
+            f"orange = {q(self.orange)}",
+            f"green = {q(self.green)}",
+            f"cyan = {q(self.cyan)}",
+            f"blue = {q(self.blue)}",
+            f"magenta = {q(self.magenta)}",
+            f"brown = {q(self.brown)}",
+            f"bright_red = {q(self.bright_red)}",
+            f"bright_yellow = {q(self.bright_yellow)}",
+            f"bright_green = {q(self.bright_green)}",
+            f"bright_cyan = {q(self.bright_cyan)}",
+            f"bright_blue = {q(self.bright_blue)}",
+            f"bright_magenta = {q(self.bright_magenta)}",
             "",
         ]
         for idx in range(16):
-            lines.append(f'color{idx} = "{getattr(self, f"color{idx}")}"')
+            lines.append(f"color{idx} = {q(getattr(self, f'color{idx}'))}")
         return "\n".join(lines) + "\n"
 
     @classmethod
     def from_colors_toml(cls, text: str) -> "Palette":
         """Load a Palette back from a colors.toml string."""
         raw = tomllib.loads(text)
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid colors.toml: expected a TOML table")
+        required = ("accent", "background", "foreground")
+        missing = [key for key in required if key not in raw]
+        if missing:
+            raise ValueError(f"Invalid colors.toml: missing {', '.join(missing)}")
+        for key in required:
+            if not isinstance(raw[key], str):
+                raise ValueError(f"Invalid colors.toml: {key} must be a string")
         mode = str(raw.get("mode", "dark"))
         accent = str(raw["accent"])
         background = str(raw["background"])
@@ -239,16 +255,40 @@ class _WeightedSample:
     chroma: float
 
 
-def _sample_image(image_path: str | Path, max_dim: int = 160) -> Tuple[List[_WeightedSample], float]:
+def _image_pixels(img: Image.Image) -> list:
+    """Return a flat list of pixel values across Pillow versions."""
+    return list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
+
+
+def _sample_image(image_path: str | Path, max_dim: int = 256) -> Tuple[List[_WeightedSample], float]:
     """Load an image via Pillow, downsample, and convert pixels into weighted OKLab samples."""
     path = Path(image_path)
     if not path.is_file():
         raise FileNotFoundError(f"Wallpaper image not found: {path}")
 
     with Image.open(path) as img:
-        rgb_img = img.convert("RGB")
-        rgb_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-        pixels = list(rgb_img.get_flattened_data() if hasattr(rgb_img, "get_flattened_data") else rgb_img.getdata())
+        is_jpeg = img.format == "JPEG"
+        if is_jpeg:
+            # Let libjpeg decode directly at reduced scale instead of allocating a full 4K/8K RGB buffer.
+            img.draft("RGB", (max_dim, max_dim))
+        img = ImageOps.exif_transpose(img)
+        # Downscale in the original mode BEFORE converting to RGB to avoid huge memory/CPU spikes.
+        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+
+        has_alpha = img.mode in ("RGBA", "LA", "PA") or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        if has_alpha:
+            rgba = img.convert("RGBA")
+            pixels = [(r, g, b) for (r, g, b, alpha) in _image_pixels(rgba) if alpha >= 128]
+            if not pixels:
+                # Fully transparent image: composite onto neutral gray so extraction still succeeds.
+                backdrop = Image.new("RGBA", rgba.size, (128, 128, 128, 255))
+                composited = Image.alpha_composite(backdrop, rgba).convert("RGB")
+                pixels = _image_pixels(composited)
+        else:
+            rgb_img = img.convert("RGB")
+            pixels = _image_pixels(rgb_img)
 
     if not pixels:
         raise ValueError(f"Image has no pixels: {path}")
@@ -508,13 +548,14 @@ def _build_ansi_palette(
     if is_dark:
         c0 = dark_bg
         c8 = ensure_contrast(mix_oklab(background, foreground, 0.45), background, min_ratio=2.8, prefer_lighter=True)
-        c7 = dark_fg
-        c15 = bright_fg
+        c7 = ensure_contrast(dark_fg, background, min_ratio=4.5, prefer_lighter=True)
+        c15 = ensure_contrast(bright_fg, background, min_ratio=4.5, prefer_lighter=True)
     else:
         c0 = foreground
         c8 = ensure_contrast(mix_oklab(background, foreground, 0.52), background, min_ratio=3.2, prefer_lighter=False)
-        c7 = lighter_bg
-        c15 = background
+        # Light terminals need dark white/bright-white ANSI slots to remain readable on the light background.
+        c7 = ensure_contrast(dark_fg, background, min_ratio=4.5, prefer_lighter=False)
+        c15 = ensure_contrast(foreground, background, min_ratio=4.5, prefer_lighter=False)
 
     result["color0"] = c0
     result["color1"] = semantics["red"]
@@ -533,6 +574,29 @@ def _build_ansi_palette(
     result["color14"] = brights["bright_cyan"]
     result["color15"] = c15
     return result
+
+
+def _bounded_lightness_shift(
+    base: str,
+    companion: str,
+    delta: float,
+    min_ratio: float = 4.5,
+) -> str:
+    """Apply a lightness shift while preserving contrast with companion, clamping toward zero if needed."""
+    target = adjust_lightness(base, delta)
+    if contrast_ratio(companion, base) < min_ratio or contrast_ratio(companion, target) >= min_ratio:
+        return target
+    lo, hi = 0.0, 1.0
+    best = base
+    for _ in range(18):
+        mid = 0.5 * (lo + hi)
+        candidate = adjust_lightness(base, delta * mid)
+        if contrast_ratio(companion, candidate) >= min_ratio:
+            best = candidate
+            lo = mid
+        else:
+            hi = mid
+    return best
 
 
 def build_palette_from_colors(
@@ -621,14 +685,18 @@ def build_palette_from_colors(
     tertiary = ensure_contrast(tertiary, background, min_ratio=3.2, prefer_lighter=is_dark)
 
     on_accent = pick_on_color(primary, min_ratio=4.5)
-    accent_hover = adjust_lightness(primary, 0.06 if is_dark else -0.06)
-    accent_active = adjust_lightness(primary, -0.06 if is_dark else -0.11)
+    accent_hover = _bounded_lightness_shift(primary, on_accent, 0.06 if is_dark else -0.06, min_ratio=4.5)
+    accent_active = _bounded_lightness_shift(primary, on_accent, -0.06 if is_dark else -0.11, min_ratio=4.5)
 
     selection = mix_oklab(background, primary, 0.28 if is_dark else 0.22)
     selection_background = primary
     selection_foreground = on_accent
     cursor = primary
     muted = mix_oklab(background, foreground, 0.45)
+    # Keep muted labels/comments WCAG AA readable on both the main background and card surfaces.
+    muted = ensure_contrast(muted, background, min_ratio=4.5, prefer_lighter=is_dark)
+    muted = ensure_contrast(muted, card_bg, min_ratio=4.5, prefer_lighter=is_dark)
+    muted = ensure_contrast(muted, background, min_ratio=4.5, prefer_lighter=is_dark)
 
     # Mint folder colors harmonized with accent
     L_acc, C_a, H_a = rgb_to_oklch(hex_to_rgb(primary))

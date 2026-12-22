@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-import tomllib
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (Linux Mint 21)
+    import tomli as tomllib  # type: ignore[no-redef]
 
 from pigmint.palette import EXTRACT_MODES
 
@@ -20,6 +25,19 @@ DEFAULT_TARGETS: Dict[str, bool] = {
     "vscode": True,
     "apps": True,
 }
+
+
+def _parse_bool(value: object, default: bool = False) -> bool:
+    """Strictly parse a boolean, supporting real bools and 'true'/'false' strings."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    return default
 
 
 @dataclass
@@ -42,8 +60,11 @@ class PigmintConfig:
         self.surface_tint = max(0.0, min(1.0, float(self.surface_tint)))
         self.saturation = max(0.2, min(1.8, float(self.saturation)))
         self.watch_debounce_ms = max(100, min(10000, int(self.watch_debounce_ms)))
+        self.osc_broadcast = _parse_bool(self.osc_broadcast, False)
         merged = dict(DEFAULT_TARGETS)
-        merged.update({k: bool(v) for k, v in self.targets.items() if k in DEFAULT_TARGETS})
+        merged.update(
+            {k: _parse_bool(v, DEFAULT_TARGETS[k]) for k, v in self.targets.items() if k in DEFAULT_TARGETS}
+        )
         self.targets = merged
         return self
 
@@ -71,20 +92,26 @@ class PigmintConfig:
 
     @classmethod
     def load(cls, path: Path) -> "PigmintConfig":
-        if not path.is_file():
+        try:
+            if not path.is_file():
+                return cls().validate()
+            raw = tomllib.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("configuration root must be a TOML table")
+            targets = dict(DEFAULT_TARGETS)
+            if isinstance(raw.get("targets"), dict):
+                for k, v in raw["targets"].items():
+                    if k in targets:
+                        targets[k] = _parse_bool(v, targets[k])
+            return cls(
+                mode=str(raw.get("mode", "auto")),
+                extract_mode=str(raw.get("extract_mode", "auto")),
+                surface_tint=float(raw.get("surface_tint", 0.45)),
+                saturation=float(raw.get("saturation", 1.0)),
+                watch_debounce_ms=int(raw.get("watch_debounce_ms", 400)),
+                osc_broadcast=_parse_bool(raw.get("osc_broadcast", False), False),
+                targets=targets,
+            ).validate()
+        except (tomllib.TOMLDecodeError, OSError, ValueError, TypeError) as exc:
+            print(f"Warning: ignoring invalid config {path}: {exc}", file=sys.stderr)
             return cls().validate()
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
-        targets = dict(DEFAULT_TARGETS)
-        if isinstance(raw.get("targets"), dict):
-            for k, v in raw["targets"].items():
-                if k in targets:
-                    targets[k] = bool(v)
-        return cls(
-            mode=str(raw.get("mode", "auto")),
-            extract_mode=str(raw.get("extract_mode", "auto")),
-            surface_tint=float(raw.get("surface_tint", 0.45)),
-            saturation=float(raw.get("saturation", 1.0)),
-            watch_debounce_ms=int(raw.get("watch_debounce_ms", 400)),
-            osc_broadcast=bool(raw.get("osc_broadcast", False)),
-            targets=targets,
-        ).validate()

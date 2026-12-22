@@ -23,10 +23,11 @@ Dynamic wallpaper-to-system theme engine for **Linux Mint (Cinnamon)**, inspired
 ## Installation on Linux Mint
 
 ```bash
+# Installs Pigmint, its app icon, Mint launchers, and the live Helium/Chromium policy helper by default
 ./install.sh
 
-# Optional: also install the locked-down sudoers helper for live Helium/Chromium managed policy updates
-./install.sh --with-browser-policy
+# Skip the optional sudoers browser policy helper
+./install.sh --no-browser-policy
 ```
 
 ## Usage

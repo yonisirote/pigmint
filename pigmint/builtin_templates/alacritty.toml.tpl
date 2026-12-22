@@ -4,7 +4,7 @@ background = "{{ background }}"
 foreground = "{{ foreground }}"
 
 [colors.cursor]
-text = "{{ background }}"
+text = "{{ on_accent }}"
 cursor = "{{ cursor }}"
 
 [colors.selection]

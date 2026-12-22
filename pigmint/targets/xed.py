@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List
 
-from pigmint.targets.base import TargetContext, TargetResult
+from pigmint.targets.base import TargetContext, TargetResult, atomic_write_text
 from pigmint.templates import render_named_template
 
 
@@ -21,8 +21,7 @@ def apply_xed(ctx: TargetContext) -> TargetResult:
     written: List[str] = []
     for gv in ("gtksourceview-3.0", "gtksourceview-4", "gtksourceview-5"):
         dest = ctx.paths.home / ".local" / "share" / gv / "styles" / "pigmint.xml"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(rendered, encoding="utf-8")
+        atomic_write_text(dest, rendered)
         written.append(str(dest))
 
     current_scheme = ctx.gsettings.get("org.x.editor.preferences.editor", "scheme")

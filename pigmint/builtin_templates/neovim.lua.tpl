@@ -16,6 +16,11 @@ local c = {
 }
 
 vim.o.background = "{{ mode }}"
+vim.cmd("highlight clear")
+if vim.fn.exists("syntax_on") == 1 then
+  vim.cmd("syntax reset")
+end
+vim.g.colors_name = "pigmint"
 vim.api.nvim_set_hl(0, "Normal", { fg = c.fg, bg = c.bg })
 vim.api.nvim_set_hl(0, "CursorLine", { bg = c.bg_alt })
 vim.api.nvim_set_hl(0, "LineNr", { fg = c.muted })

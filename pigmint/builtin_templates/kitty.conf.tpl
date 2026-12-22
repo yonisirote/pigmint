@@ -2,7 +2,7 @@
 foreground {{ foreground }}
 background {{ background }}
 cursor {{ cursor }}
-cursor_text_color {{ background }}
+cursor_text_color {{ on_accent }}
 selection_foreground {{ selection_foreground }}
 selection_background {{ selection_background }}
 

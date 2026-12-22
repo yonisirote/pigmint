@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import socket
+import subprocess
 from pathlib import Path
 from typing import Dict
 
@@ -15,8 +18,14 @@ from pigmint.gsettings import FakeGSettingsClient
 from pigmint.oklab import RGB, hex_to_rgb
 from pigmint.palette import extract_palette
 from pigmint.state import PigmintPaths, load_state
-from pigmint.targets.browsers import apply_chromium, apply_firefox, cleanup_firefox
-from pigmint.targets.cinnamon_gtk import remap_css_colors
+from pigmint.targets.apps import _strip_jsonc
+from pigmint.targets.browsers import (
+    _refresh_running_chromium_policies,
+    apply_chromium,
+    apply_firefox,
+    cleanup_firefox,
+)
+from pigmint.targets.cinnamon_gtk import _gtk3_override_css, remap_css_colors
 from pigmint.watcher import WallpaperWatcher, parse_picture_uri
 
 
@@ -113,7 +122,9 @@ def test_full_engine_apply_slot_alternation_and_reset(
     chrom_prefs = json.loads((chrom_def / "Preferences").read_text(encoding="utf-8"))
     assert "user_color2" in chrom_prefs["browser"]["theme"]
 
-    vsc_settings = json.loads((vsc_user / "settings.json").read_text(encoding="utf-8"))
+    vsc_text = (vsc_user / "settings.json").read_text(encoding="utf-8")
+    assert "// user comment" in vsc_text
+    vsc_settings = json.loads(_strip_jsonc(vsc_text))
     assert vsc_settings["workbench.colorTheme"] == "Pigmint"
     assert vsc_settings["editor.fontSize"] == 14
 
@@ -492,3 +503,223 @@ def test_css_remapper_does_not_mangle_svg_ids_or_urls(
     assert 'id="#35a854"' in out
     assert 'url(#35a854)' in out
     assert 'fill="#35a854"' not in out
+
+
+def test_gtk3_override_css_keeps_mint_y_switch_checkbox_radio_assets(
+    sample_wallpapers: dict[str, Path],
+) -> None:
+    pal = extract_palette(sample_wallpapers["sunset_cyber"], accent_override="#3d7bff")
+    css = _gtk3_override_css(pal)
+    assert "switch:checked" not in css
+    assert "checkbutton check:checked" not in css
+    assert "radiobutton radio:checked" not in css
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if any(token in selector for token in ("switch", "checkbutton", "radiobutton")):
+            assert "background-image: none" not in body
+
+
+def test_refresh_running_chromium_policies_only_when_lock_alive(
+    isolated_paths: PigmintPaths,
+    monkeypatch,
+) -> None:
+    helium_root = isolated_paths.config_dir.parent / "net.imput.helium"
+    helium_root.mkdir(parents=True, exist_ok=True)
+    lock_file = helium_root / "SingletonLock"
+    lock_file.symlink_to(f"{socket.gethostname()}-{os.getpid()}")
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("pigmint.targets.browsers.subprocess.run", fake_run)
+
+    refreshed = _refresh_running_chromium_policies(isolated_paths)
+    assert refreshed == [str(helium_root)]
+    assert len(calls) == 1
+    cmd, kwargs = calls[0]
+    assert "--refresh-platform-policy" in cmd
+    assert "--no-startup-window" in cmd
+    assert kwargs.get("stdin") == subprocess.DEVNULL
+    assert kwargs.get("stdout") == subprocess.DEVNULL
+    assert kwargs.get("stderr") == subprocess.DEVNULL
+    assert kwargs.get("timeout") == 5
+    assert kwargs.get("check") is False
+
+    # Closed browser (SingletonLock absent) must never be spawned.
+    lock_file.unlink()
+    calls.clear()
+    assert _refresh_running_chromium_policies(isolated_paths) == []
+    assert calls == []
+
+
+def test_vscode_jsonc_preserves_comments_and_indent_on_insert_and_removal(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    xdg_config = isolated_paths.config_dir.parent
+    code_user = xdg_config / "Code" / "User"
+    code_user.mkdir(parents=True)
+    orig_settings = (
+        "{\n"
+        "    // leading comment\n"
+        '    "editor.tabSize": 4,\n'
+        '    "files.autoSave": "afterDelay"\n'
+        "}\n"
+    )
+    settings_path = code_user / "settings.json"
+    settings_path.write_text(orig_settings, encoding="utf-8")
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("vscode",))
+    assert rep.ok
+
+    after_insert = settings_path.read_text(encoding="utf-8")
+    assert "// leading comment" in after_insert
+    assert '    "files.autoSave": "afterDelay",' in after_insert
+    assert '    "workbench.colorTheme": "Pigmint"' in after_insert
+    parsed = json.loads(_strip_jsonc(after_insert))
+    assert parsed == {
+        "editor.tabSize": 4,
+        "files.autoSave": "afterDelay",
+        "workbench.colorTheme": "Pigmint",
+    }
+
+    # Reset should remove only workbench.colorTheme while preserving comments & indentation
+    engine.reset()
+    after_reset = settings_path.read_text(encoding="utf-8")
+    assert "// leading comment" in after_reset
+    assert "workbench.colorTheme" not in after_reset
+    assert after_reset == orig_settings
+
+
+def test_load_theme_rejects_path_traversal_and_roundtrips_tint_and_saturation(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    for bad_name in ("../escape", "..\\escape", "foo/bar", "..", "."):
+        with pytest.raises(ValueError):
+            engine.load_theme(bad_name)
+
+    rep1 = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        surface_tint=0.82,
+        saturation=1.35,
+        accent_override="#ff44aa",
+        only_targets=("cinnamon_gtk",),
+    )
+    assert rep1.ok
+    engine.save_theme("custom-saved")
+
+    # Apply something completely different, then load saved theme
+    engine.apply(
+        sample_wallpapers["nordic_snow"],
+        surface_tint=0.10,
+        saturation=0.70,
+        only_targets=("cinnamon_gtk",),
+    )
+    rep_loaded = engine.load_theme("custom-saved")
+    assert rep_loaded.ok
+    assert abs(rep_loaded.palette.surface_tint - 0.82) < 1e-6
+    assert abs(rep_loaded.palette.saturation - 1.35) < 1e-6
+    assert rep_loaded.palette.accent == "#ff44aa"
+
+
+def test_gnome_terminal_stale_default_uuid_backup_and_restore(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    valid_uuid = "22222222-2222-2222-2222-222222222222"
+    stale_uuid = "99999999-9999-9999-9999-999999999999"
+    fake_gsettings.dconf_write("/org/gnome/terminal/legacy/profiles:/list", f"['{valid_uuid}']")
+    fake_gsettings.dconf_write("/org/gnome/terminal/legacy/profiles:/default", f"'{stale_uuid}'")
+    fake_gsettings.set("org.gnome.Terminal.ProfilesList", "list", f"['{valid_uuid}']")
+    fake_gsettings.set("org.gnome.Terminal.ProfilesList", "default", stale_uuid)
+    fake_gsettings.dconf_write(f"/org/gnome/terminal/legacy/profiles:/:{valid_uuid}/background-color", "'#101010'")
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("terminals",))
+    assert rep.ok
+    # Stale default falls back to uuids[0] and updates that profile
+    assert fake_gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/default") == f"'{valid_uuid}'"
+    assert fake_gsettings.dconf_read(f"/org/gnome/terminal/legacy/profiles:/:{valid_uuid}/background-color") != "'#101010'"
+
+    reset_res = engine.reset()
+    assert reset_res["restore_failures"] == []
+    assert fake_gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/list") == f"['{valid_uuid}']"
+    assert fake_gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/default") == f"'{stale_uuid}'"
+    assert fake_gsettings.dconf_read(f"/org/gnome/terminal/legacy/profiles:/:{valid_uuid}/background-color") == "'#101010'"
+
+
+def test_watcher_returns_exit_code_1_on_unexpected_gsettings_eof(
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    watcher = WallpaperWatcher(engine, debounce_ms=50)
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.stdout = iter([])
+            self._rc = 1
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout=None) -> int:
+            return self._rc
+
+        def kill(self) -> None:
+            pass
+
+    popen_kwargs = {}
+
+    def fake_popen(cmd, **kwargs):
+        popen_kwargs.update(kwargs)
+        return _FakeProc()
+
+    monkeypatch.setattr("pigmint.watcher.subprocess.Popen", fake_popen)
+
+    rc = watcher.run()
+    assert rc == 1
+    assert popen_kwargs.get("stderr") is None

@@ -42,6 +42,21 @@ def _recolor_folder_png(src_path: Path, dst_path: Path, palette: Palette, cache:
 
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
+        colors = rgba.getcolors(maxcolors=1024)
+        if colors is not None:
+            has_recolorable = False
+            for _count, (r, g, b, a) in colors:
+                if a == 0:
+                    continue
+                _L, C, H = rgb_to_oklch((r, g, b))
+                if 98.0 <= H <= 185.0 and C >= 0.025:
+                    has_recolorable = True
+                    break
+            if not has_recolorable:
+                dst_path.parent.mkdir(parents=True, exist_ok=True)
+                if src_path != dst_path:
+                    shutil.copy2(src_path, dst_path)
+                return
         pixels = list(rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata())
         out_pixels: List[Tuple[int, int, int, int]] = []
         changed = False
@@ -212,6 +227,13 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
 
     ok_icon = ctx.gsettings.set("org.cinnamon.desktop.interface", "icon-theme", ctx.icon_theme_name)
     ok_gnome = ctx.gsettings.set("org.gnome.desktop.interface", "icon-theme", ctx.icon_theme_name)
+    activation_failed = (
+        (
+            ctx.gsettings.has_schema("org.cinnamon.desktop.interface")
+            or ctx.gsettings.has_schema("org.gnome.desktop.interface")
+        )
+        and not (ok_icon or ok_gnome)
+    )
 
     # Prune strictly Pigmint-Icons-<digits> older directories only when activation succeeded
     if ok_icon or ok_gnome:
@@ -223,6 +245,14 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
                 and entry.name != ctx.icon_theme_name
             ):
                 shutil.rmtree(entry, ignore_errors=True)
+
+    if activation_failed:
+        return TargetResult(
+            name="icons",
+            status="failed",
+            message=f"Built {ctx.icon_theme_name} but could not activate icon theme",
+            files_written=[str(target_dir)],
+        )
 
     return TargetResult(
         name="icons",

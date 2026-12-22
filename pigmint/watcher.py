@@ -129,7 +129,16 @@ class WallpaperWatcher:
         # Reload config so user edits to config.toml take effect without restarting watcher
         self.engine.config = PigmintConfig.load(self.engine.paths.config_file)
 
-        report = self.engine.apply(path, set_wallpaper=False)
+        # Also pass the signature into apply() so the state check is atomic under the apply lock
+        # and cannot race with a concurrent manual apply/reset.
+        report = self.engine.apply(
+            path,
+            set_wallpaper=False,
+            skip_if_state_matches_sig=sig,
+        )
+        if report.skipped:
+            self._last_sig = sig
+            return False
         if report.ok:
             self._last_sig = sig
             return True
@@ -154,7 +163,7 @@ class WallpaperWatcher:
         proc = subprocess.Popen(
             ["gsettings", "monitor", schema, "picture-uri"],
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=None,
             text=True,
             bufsize=1,
         )
@@ -202,6 +211,7 @@ class WallpaperWatcher:
         signal.signal(signal.SIGTERM, _on_signal)
 
         print("[pigmint-watch] Listening for Cinnamon wallpaper changes...", flush=True)
+        unexpected_exit = False
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -212,9 +222,15 @@ class WallpaperWatcher:
                         pending_line = line
                         due_time = time.monotonic() + self.debounce_sec
                         cond.notify_all()
+            with cond:
+                if not stop_requested:
+                    unexpected_exit = True
+                    stop_requested = True
+                    cond.notify_all()
         finally:
             with cond:
-                stop_requested = True
+                if not stop_requested:
+                    stop_requested = True
                 cond.notify_all()
             if proc.poll() is None:
                 proc.terminate()
@@ -227,4 +243,12 @@ class WallpaperWatcher:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
             finally:
                 lock_fh.close()
+        if unexpected_exit:
+            code = proc.poll()
+            print(
+                f"[pigmint-watch] gsettings monitor exited unexpectedly (returncode={code}); exiting for restart.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
         return 0

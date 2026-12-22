@@ -7,8 +7,9 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import List
+from typing import List, Optional, Tuple
 
+from pigmint.gsettings import SettingsBackend
 from pigmint.palette import Palette
 from pigmint.targets.base import (
     TargetContext,
@@ -65,6 +66,33 @@ def broadcast_osc_to_ptys(palette: Palette, pts_dir: Path = Path("/dev/pts")) ->
     return count
 
 
+def _gnome_terminal_profile_list_raw(gsettings: SettingsBackend) -> str:
+    raw = gsettings.get("org.gnome.Terminal.ProfilesList", "list")
+    if not raw:
+        raw = gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/list")
+    return raw or "[]"
+
+
+def _gnome_terminal_default_uuid(gsettings: SettingsBackend) -> str:
+    raw = gsettings.get("org.gnome.Terminal.ProfilesList", "default")
+    if not raw:
+        raw = gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/default")
+    return (raw or "").strip().strip("'\"")
+
+
+def resolve_gnome_terminal_target_uuid(gsettings: SettingsBackend) -> Optional[str]:
+    """Return the exact GNOME Terminal profile UUID Pigmint will modify."""
+    if not gsettings.has_schema("org.gnome.Terminal.ProfilesList"):
+        return None
+    uuids = _UUID_RE.findall(_gnome_terminal_profile_list_raw(gsettings))
+    if not uuids:
+        return _DEFAULT_GNOME_TERM_UUID
+    default_uuid = _gnome_terminal_default_uuid(gsettings)
+    if default_uuid and default_uuid in uuids:
+        return default_uuid
+    return uuids[0]
+
+
 def _configure_gnome_terminal(ctx: TargetContext) -> str:
     """Apply palette to GNOME Terminal's default profile via dconf/gsettings."""
     g = ctx.gsettings
@@ -72,20 +100,17 @@ def _configure_gnome_terminal(ctx: TargetContext) -> str:
     if not g.has_schema(schema):
         return "gnome-terminal schema absent"
 
-    raw_list = g.get(schema, "list") or "[]"
-    uuids = _UUID_RE.findall(raw_list)
-    default_uuid = (g.get(schema, "default") or "").strip().strip("'")
+    uuids = _UUID_RE.findall(_gnome_terminal_profile_list_raw(g))
+    default_uuid = _gnome_terminal_default_uuid(g)
+    target_uuid = resolve_gnome_terminal_target_uuid(g)
+    assert target_uuid is not None
 
     created_new = False
     if not uuids:
-        target_uuid = _DEFAULT_GNOME_TERM_UUID
         created_new = True
         g.dconf_write("/org/gnome/terminal/legacy/profiles:/list", f"['{target_uuid}']")
         g.dconf_write("/org/gnome/terminal/legacy/profiles:/default", f"'{target_uuid}'")
-    elif default_uuid and default_uuid in uuids:
-        target_uuid = default_uuid
-    else:
-        target_uuid = uuids[0]
+    elif default_uuid != target_uuid:
         g.dconf_write("/org/gnome/terminal/legacy/profiles:/default", f"'{target_uuid}'")
 
     p = ctx.palette
@@ -156,12 +181,16 @@ def apply_terminals(ctx: TargetContext) -> TargetResult:
         written.append(str(state_file))
 
         if binary == "ghostty":
-            ghostty_dirs = [xdg_config / "ghostty"]
-            flatpak_ghostty = ctx.paths.home / ".var" / "app" / "com.mitchellh.ghostty" / "config" / "ghostty"
-            if flatpak_ghostty.is_dir():
-                ghostty_dirs.append(flatpak_ghostty)
-            for gdir in ghostty_dirs:
-                if not (shutil.which("ghostty") or gdir.exists()):
+            native_dir = xdg_config / "ghostty"
+            flatpak_root = ctx.paths.home / ".var" / "app" / "com.mitchellh.ghostty"
+            flatpak_ghostty = flatpak_root / "config" / "ghostty"
+            ghostty_dirs: List[Tuple[Path, bool]] = [
+                (native_dir, bool(shutil.which("ghostty") or native_dir.exists()))
+            ]
+            if flatpak_root.is_dir():
+                ghostty_dirs.append((flatpak_ghostty, True))
+            for gdir, enabled in ghostty_dirs:
+                if not enabled:
                     continue
                 theme_dest = gdir / "themes" / "pigmint"
                 atomic_write_text(theme_dest, rendered)
@@ -213,8 +242,9 @@ def cleanup_ghostty(xdg_config: Path, home: Path | None = None) -> List[str]:
     cleaned: List[str] = []
     ghostty_dirs = [xdg_config / "ghostty"]
     if home is not None:
-        fp = home / ".var" / "app" / "com.mitchellh.ghostty" / "config" / "ghostty"
-        if fp.is_dir():
+        flatpak_root = home / ".var" / "app" / "com.mitchellh.ghostty"
+        fp = flatpak_root / "config" / "ghostty"
+        if flatpak_root.is_dir() or fp.is_dir():
             ghostty_dirs.append(fp)
     for ghostty_dir in ghostty_dirs:
         for cfg_name in ("config.ghostty", "config"):

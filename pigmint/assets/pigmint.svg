@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <!-- Deep obsidian-slate squircle backdrop -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#152028"/>
+      <stop offset="100%" stop-color="#0b1116"/>
+    </linearGradient>
+
+    <!-- Crisp inner prism rim -->
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#fb7185" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- Soft ambient glow behind the leaf -->
+    <radialGradient id="glow" cx="50%" cy="50%" r="45%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.30"/>
+      <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0b1116" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Clip path: bold stylized mint leaf / pigment droplet -->
+    <clipPath id="leaf-clip">
+      <path d="M 14 49 C 11 27 23 11 51 12 C 52 38 39 53 18 51 C 15.6 50.8 14.2 50.1 14 49 Z"/>
+    </clipPath>
+
+    <!-- Vibrant OKLCH-inspired pigment bands -->
+    <linearGradient id="mint-band" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4ade80"/>
+      <stop offset="60%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+
+    <linearGradient id="cyan-band" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+
+    <linearGradient id="sunset-band" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="48%" stop-color="#fb7185"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Crisp outer squircle (no bleeding halo on light themes) -->
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#bg)"/>
+  <rect x="2.2" y="2.2" width="59.6" height="59.6" rx="14.8" fill="url(#glow)" stroke="url(#rim)" stroke-width="1.8"/>
+
+  <!-- Leaf-droplet filled with layered pigment swatches -->
+  <g clip-path="url(#leaf-clip)">
+    <!-- Top band: vibrant mint emerald -->
+    <rect x="9" y="9" width="46" height="46" fill="url(#mint-band)"/>
+
+    <!-- Mid wave: electric sky-cyan -->
+    <path d="M 9 35 C 24 26 37 22 55 13 L 55 55 L 9 55 Z" fill="url(#cyan-band)"/>
+
+    <!-- Bottom wave: warm amber -> coral -> violet -->
+    <path d="M 15 55 C 28 38 39 30 55 24 L 55 55 Z" fill="url(#sunset-band)"/>
+  </g>
+
+  <!-- Subtle leaf edge highlight -->
+  <path d="M 14 49 C 11 27 23 11 51 12 C 52 38 39 53 18 51 C 15.6 50.8 14.2 50.1 14 49 Z"
+        fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.2"/>
+
+  <!-- Crisp mint leaf stem & veins -->
+  <path d="M 11.5 52.5 C 20 44 29 35 42.5 21.5"
+        fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M 23.5 40.5 L 22.5 30.5"
+        fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-opacity="0.95"/>
+  <path d="M 32.5 31.5 L 41.5 30.5"
+        fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-opacity="0.95"/>
+</svg>

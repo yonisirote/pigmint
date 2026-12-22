@@ -1,10 +1,15 @@
 mode = "{{ mode }}"
 extract_mode = "{{ extract_mode }}"
-wallpaper = "{{ wallpaper }}"
+wallpaper = {{ wallpaper_toml }}
+surface_tint = {{ surface_tint }}
+saturation = {{ saturation }}
 
 accent = "{{ accent }}"
 secondary = "{{ secondary }}"
 tertiary = "{{ tertiary }}"
+accent_hover = "{{ accent_hover }}"
+accent_active = "{{ accent_active }}"
+on_accent = "{{ on_accent }}"
 selection = "{{ selection }}"
 selection_background = "{{ selection_background }}"
 selection_foreground = "{{ selection_foreground }}"
@@ -20,6 +25,18 @@ foreground = "{{ foreground }}"
 dark_foreground = "{{ dark_foreground }}"
 light_foreground = "{{ light_foreground }}"
 bright_foreground = "{{ bright_foreground }}"
+
+panel_bg = "{{ panel_bg }}"
+header_bg = "{{ header_bg }}"
+window_bg = "{{ window_bg }}"
+view_bg = "{{ view_bg }}"
+sidebar_bg = "{{ sidebar_bg }}"
+card_bg = "{{ card_bg }}"
+dialog_bg = "{{ dialog_bg }}"
+border = "{{ border }}"
+folder_body = "{{ folder_body }}"
+folder_tab = "{{ folder_tab }}"
+folder_symbol = "{{ folder_symbol }}"
 
 red = "{{ red }}"
 yellow = "{{ yellow }}"

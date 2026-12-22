@@ -8,9 +8,15 @@ if (( EUID == 0 )); then
     export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 fi
 
+REQUIRED_POLICY_DIRS=(
+    /etc/chromium/policies/managed
+    /etc/helium/policies/managed
+)
+
 POLICY_DIRS=(
     /etc/chromium/policies/managed
     /etc/helium/policies/managed
+    /etc/opt/helium/policies/managed
     /etc/opt/chrome/policies/managed
     /etc/brave/policies/managed
     /etc/opt/edge/policies/managed
@@ -44,7 +50,18 @@ fi
 
 JSON_PAYLOAD="{\"BrowserThemeColor\": \"#${COLOR}\", \"BrowserColorScheme\": \"${SCHEME}\"}"
 
+# Always ensure the primary Chromium/Helium policy directories exist so managed
+# policies apply even if the user never created them before.
+for dir in "${REQUIRED_POLICY_DIRS[@]}"; do
+    mkdir -p -- "$dir"
+    chmod 0755 -- "$dir"
+done
+
 for dir in "${POLICY_DIRS[@]}"; do
+    if [[ "$dir" == "/etc/opt/helium/policies/managed" ]]; then
+        [[ -d /etc/opt/helium && ! -L /etc/opt/helium ]] || continue
+        mkdir -p -- "$dir"
+    fi
     [[ -d "$dir" && ! -L "$dir" ]] || continue
     tmp="$(mktemp "$dir/.pigmint-color.XXXXXX")"
     printf '%s\n' "$JSON_PAYLOAD" > "$tmp"

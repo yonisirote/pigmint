@@ -114,6 +114,22 @@ def remap_png_accent(src_path: Path, dst_path: Path, palette: Palette, cache: Di
 
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
+        colors = rgba.getcolors(maxcolors=1024)
+        if colors is not None:
+            needs_remap = False
+            for _count, (r, g, b, a) in colors:
+                if a == 0:
+                    continue
+                _L, C, H = rgb_to_oklch((r, g, b))
+                if (112.0 <= H <= 172.0 and C >= 0.04) or (
+                    palette.surface_tint > 0.01 and C <= 0.028
+                ):
+                    needs_remap = True
+                    break
+            if not needs_remap:
+                if src_path != dst_path:
+                    shutil.copy2(src_path, dst_path)
+                return
         pixels = list(rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata())
         new_pixels = []
         changed = False
@@ -264,12 +280,6 @@ progressbar progress {{
 entry:focus, textview:focus {{
     border-color: {palette.accent};
 }}
-switch:checked, checkbutton check:checked, radiobutton radio:checked {{
-    background-image: none;
-    background-color: {palette.accent};
-    border-color: {palette.accent};
-    color: {palette.on_accent};
-}}
 """
 
 
@@ -363,58 +373,40 @@ def _build_remapped_theme(ctx: TargetContext) -> Tuple[Path, List[str]]:
         if base_dir.is_dir():
             shutil.copytree(base_dir, stage_dir, symlinks=True)
 
-            # Remap text/CSS/XML/SVG/gtkrc files
+            # Remap text/CSS/XML/SVG/gtkrc files and append semantic overrides in the same pass
             text_exts = {".css", ".xml", ".svg", ".rc"}
+            override_css: Dict[str, str] = {
+                "cinnamon/cinnamon.css": _cinnamon_override_css(palette),
+                "gtk-3.0/gtk.css": _gtk3_override_css(palette),
+                "gtk-4.0/gtk.css": _gtk4_override_css(palette),
+            }
+            if palette.mode == "dark":
+                override_css["gtk-3.0/gtk-dark.css"] = _gtk3_override_css(palette)
+                override_css["gtk-4.0/gtk-dark.css"] = _gtk4_override_css(palette)
             for root, _, files in os.walk(stage_dir):
                 root_path = Path(root)
                 for fname in files:
                     fpath = root_path / fname
                     if fpath.is_symlink():
                         continue
+                    rel_parts = fpath.relative_to(stage_dir).parts
+                    rel_posix = "/".join(rel_parts)
                     if fpath.suffix.lower() in text_exts or fname in ("gtkrc", "themerc"):
                         try:
                             raw = fpath.read_text(encoding="utf-8")
                         except UnicodeDecodeError:
                             continue
                         remapped = remap_css_colors(raw, palette, css_cache)
+                        override = override_css.get(rel_posix)
+                        if override is not None:
+                            remapped = remapped + "\n" + override
                         if remapped != raw:
                             fpath.write_text(remapped, encoding="utf-8")
-                    elif fpath.suffix.lower() == ".png" and "assets" in root_path.parts:
+                    elif fpath.suffix.lower() == ".png" and "assets" in rel_parts:
                         try:
                             remap_png_accent(fpath, fpath, palette, png_cache)
                         except OSError:
                             pass
-
-            # Append semantic overrides for tight panel/Nemo/libadwaita unification
-            cinnamon_css = stage_dir / "cinnamon" / "cinnamon.css"
-            if cinnamon_css.is_file():
-                cinnamon_css.write_text(
-                    cinnamon_css.read_text(encoding="utf-8") + "\n" + _cinnamon_override_css(palette),
-                    encoding="utf-8",
-                )
-            for gtk_css_rel, override_fn in (
-                ("gtk-3.0/gtk.css", _gtk3_override_css),
-                ("gtk-4.0/gtk.css", _gtk4_override_css),
-            ):
-                p = stage_dir / gtk_css_rel
-                if p.is_file():
-                    p.write_text(
-                        p.read_text(encoding="utf-8") + "\n" + override_fn(palette),
-                        encoding="utf-8",
-                    )
-            if palette.mode == "dark":
-                gtk3_dark = stage_dir / "gtk-3.0" / "gtk-dark.css"
-                if gtk3_dark.is_file():
-                    gtk3_dark.write_text(
-                        gtk3_dark.read_text(encoding="utf-8") + "\n" + _gtk3_override_css(palette),
-                        encoding="utf-8",
-                    )
-                gtk4_dark = stage_dir / "gtk-4.0" / "gtk-dark.css"
-                if gtk4_dark.is_file():
-                    gtk4_dark.write_text(
-                        gtk4_dark.read_text(encoding="utf-8") + "\n" + _gtk4_override_css(palette),
-                        encoding="utf-8",
-                    )
         else:
             _create_fallback_theme(stage_dir, palette)
 
@@ -483,6 +475,11 @@ def apply_cinnamon_gtk(ctx: TargetContext) -> TargetResult:
     g.set("org.x.apps.portal", "color-scheme", color_scheme)
     g.set("org.gnome.desktop.interface", "color-scheme", color_scheme)
 
+    activation_failed = (
+        (g.has_schema("org.cinnamon.theme") or g.has_schema("org.cinnamon.desktop.interface"))
+        and not (ok_cinn or ok_gtk)
+    )
+
     # Prune strictly Pigmint-<digits> older directories only when activation succeeded
     if ok_cinn or ok_gtk:
         for entry in ctx.paths.themes_dir.iterdir():
@@ -493,6 +490,14 @@ def apply_cinnamon_gtk(ctx: TargetContext) -> TargetResult:
                 and entry.name != ctx.theme_name
             ):
                 shutil.rmtree(entry, ignore_errors=True)
+
+    if activation_failed:
+        return TargetResult(
+            name="cinnamon_gtk",
+            status="failed",
+            message=f"Built {ctx.theme_name} but could not activate Cinnamon/GTK theme",
+            files_written=files,
+        )
 
     return TargetResult(
         name="cinnamon_gtk",

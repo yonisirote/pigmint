@@ -9,6 +9,8 @@
   --pigmint-accent: {{ accent }};
   --pigmint-on-accent: {{ on_accent }};
   --pigmint-border: {{ border }};
+  --lwt-text-color: var(--pigmint-fg);
+  --toolbar-color: var(--pigmint-fg);
 }
 
 #navigator-toolbox,
@@ -18,6 +20,14 @@
   background-color: var(--pigmint-header) !important;
   color: var(--pigmint-fg) !important;
   border-color: var(--pigmint-border) !important;
+}
+
+.tabbrowser-tab {
+  color: var(--pigmint-fg) !important;
+}
+
+.tabbrowser-tab .tab-label {
+  color: var(--pigmint-fg) !important;
 }
 
 .tabbrowser-tab[selected="true"] .tab-background {
@@ -32,6 +42,7 @@
 #urlbar-background,
 #searchbar {
   background-color: var(--pigmint-panel) !important;
+  background-image: none !important;
   color: var(--pigmint-fg) !important;
   border: 1px solid var(--pigmint-border) !important;
 }

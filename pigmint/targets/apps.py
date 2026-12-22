@@ -115,6 +115,212 @@ def _read_jsonc_dict(path: Path) -> Optional[Dict[str, object]]:
         return None
 
 
+def _skip_jsonc_trivia(text: str, index: int) -> int:
+    """Advance past whitespace and // or /* */ comments."""
+    n = len(text)
+    i = index
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        break
+    return i
+
+
+def _scan_jsonc_string_end(text: str, index: int) -> int:
+    n = len(text)
+    i = index + 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            return i + 1
+        i += 1
+    return n
+
+
+def _find_jsonc_matching(text: str, index: int) -> int:
+    open_ch = text[index]
+    close_ch = "}" if open_ch == "{" else "]"
+    n = len(text)
+    depth = 0
+    i = index
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            i = _scan_jsonc_string_end(text, i)
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _scan_jsonc_value_end(text: str, index: int) -> int:
+    n = len(text)
+    if index >= n:
+        return index
+    ch = text[index]
+    if ch == '"':
+        return _scan_jsonc_string_end(text, index)
+    if ch in "{[":
+        end = _find_jsonc_matching(text, index)
+        return n if end == -1 else end + 1
+    i = index
+    while i < n and text[i] not in ",}] \t\r\n/":
+        i += 1
+    return i
+
+
+def _find_jsonc_root_members(raw: str) -> Optional[Dict[str, object]]:
+    n = len(raw)
+    root_open = _skip_jsonc_trivia(raw, 0)
+    if root_open >= n or raw[root_open] != "{":
+        return None
+    root_close = _find_jsonc_matching(raw, root_open)
+    if root_close == -1:
+        return None
+    members: List[Dict[str, object]] = []
+    pos = root_open + 1
+    while True:
+        pos = _skip_jsonc_trivia(raw, pos)
+        if pos >= root_close:
+            break
+        if raw[pos] == ",":
+            pos += 1
+            continue
+        if raw[pos] != '"':
+            return None
+        key_start = pos
+        key_end = _scan_jsonc_string_end(raw, pos)
+        try:
+            key = json.loads(raw[key_start:key_end])
+        except json.JSONDecodeError:
+            return None
+        colon = _skip_jsonc_trivia(raw, key_end)
+        if colon >= root_close or raw[colon] != ":":
+            return None
+        value_start = _skip_jsonc_trivia(raw, colon + 1)
+        value_end = _scan_jsonc_value_end(raw, value_start)
+        after = _skip_jsonc_trivia(raw, value_end)
+        comma: Optional[int] = None
+        if after < root_close and raw[after] == ",":
+            comma = after
+            pos = after + 1
+        else:
+            pos = after
+        members.append(
+            {
+                "key": key,
+                "key_start": key_start,
+                "key_end": key_end,
+                "value_start": value_start,
+                "value_end": value_end,
+                "comma": comma,
+            }
+        )
+    return {"open": root_open, "close": root_close, "members": members}
+
+
+def _insert_jsonc_member(raw: str, root: Dict[str, object], key: str, value: str) -> str:
+    members: List[Dict[str, object]] = root["members"]  # type: ignore[assignment]
+    root_open = int(root["open"])  # type: ignore[arg-type]
+    close = int(root["close"])  # type: ignore[arg-type]
+    prop = f"{json.dumps(key)}: {json.dumps(value)}"
+    if members:
+        first_key = int(members[0]["key_start"])
+        line_start = raw.rfind("\n", 0, first_key) + 1
+        prefix = raw[line_start:first_key]
+        member_indent = prefix if prefix and not prefix.strip() else "  "
+    else:
+        close_line_start = raw.rfind("\n", 0, close) + 1
+        before_close = raw[close_line_start:close]
+        if close_line_start > root_open and before_close.strip() == "":
+            member_indent = (before_close + "  ") if before_close else "  "
+        else:
+            member_indent = "  "
+
+    add_comma = bool(members) and members[-1].get("comma") is None
+    close_line_start = raw.rfind("\n", 0, close) + 1
+    before_close = raw[close_line_start:close]
+    if close_line_start > root_open and before_close.strip() == "":
+        insert_at = close_line_start
+        insertion = f"{member_indent}{prop}\n"
+    else:
+        insert_at = close
+        prefix_nl = "" if raw[:insert_at].endswith("\n") else "\n"
+        insertion = f"{prefix_nl}{member_indent}{prop}\n"
+    updated = raw[:insert_at] + insertion + raw[insert_at:]
+    if add_comma:
+        last_value_end = int(members[-1]["value_end"])
+        updated = updated[:last_value_end] + "," + updated[last_value_end:]
+    return updated
+
+
+def _replace_jsonc_member_value(raw: str, root: Dict[str, object], key: str, value: str) -> Optional[str]:
+    members: List[Dict[str, object]] = root["members"]  # type: ignore[assignment]
+    for member in members:
+        if member["key"] == key:
+            start = int(member["value_start"])
+            end = int(member["value_end"])
+            return raw[:start] + json.dumps(value) + raw[end:]
+    return None
+
+
+def _remove_jsonc_member(raw: str, root: Dict[str, object], key: str) -> Optional[str]:
+    members: List[Dict[str, object]] = root["members"]  # type: ignore[assignment]
+    for idx, member in enumerate(members):
+        if member["key"] != key:
+            continue
+        key_start = int(member["key_start"])
+        value_end = int(member["value_end"])
+        comma = member.get("comma")
+        end_after = (int(comma) + 1) if comma is not None else value_end
+        line_start = raw.rfind("\n", 0, key_start) + 1
+        own_line = raw[line_start:key_start].strip() == ""
+        line_end = raw.find("\n", end_after)
+        if line_end == -1:
+            line_end = len(raw)
+        tail = raw[end_after:line_end]
+        ranges: List[Tuple[int, int]] = []
+        if own_line and tail.strip() == "":
+            ranges.append((line_start, min(line_end + 1, len(raw))))
+        else:
+            ranges.append((key_start, end_after))
+        if idx == len(members) - 1 and comma is None and idx > 0:
+            prev_comma = members[idx - 1].get("comma")
+            if prev_comma is not None:
+                ranges.append((int(prev_comma), int(prev_comma) + 1))
+        updated = raw
+        for start, end in sorted(ranges, reverse=True):
+            updated = updated[:start] + updated[end:]
+        return updated
+    return None
+
+
 def _update_jsonc_color_theme(settings_path: Path, theme_value: Optional[str]) -> bool:
     """Update or remove `workbench.colorTheme` safely without wiping unparseable settings.json."""
     parsed = _read_jsonc_dict(settings_path)
@@ -130,23 +336,30 @@ def _update_jsonc_color_theme(settings_path: Path, theme_value: Optional[str]) -
         return True
 
     raw = settings_path.read_text(encoding="utf-8-sig")
+    if raw.strip() == "":
+        if theme_value is None:
+            return False
+        atomic_write_text(settings_path, json.dumps({"workbench.colorTheme": theme_value}, indent=2) + "\n")
+        return True
+
+    root = _find_jsonc_root_members(raw)
+    if root is None:
+        return False
+
     if theme_value is not None:
-        # Surgical in-place replacement preserves existing JSONC comments & formatting when key exists
-        pattern = re.compile(r'("workbench\.colorTheme"\s*:\s*)"(?:\\.|[^"\\])*"')
-        if pattern.search(raw):
-            encoded_val = json.dumps(theme_value)
-            updated = pattern.sub(lambda m: f"{m.group(1)}{encoded_val}", raw, count=1)
-            atomic_write_text(settings_path, updated)
-            return True
-        parsed["workbench.colorTheme"] = theme_value
-        atomic_write_text(settings_path, json.dumps(parsed, indent=2) + "\n")
+        updated = _replace_jsonc_member_value(raw, root, "workbench.colorTheme", theme_value)
+        if updated is None:
+            updated = _insert_jsonc_member(raw, root, "workbench.colorTheme", theme_value)
+        atomic_write_text(settings_path, updated)
         return True
 
     # Removing workbench.colorTheme on reset
     if "workbench.colorTheme" not in parsed:
         return False
-    parsed.pop("workbench.colorTheme", None)
-    atomic_write_text(settings_path, json.dumps(parsed, indent=2) + "\n")
+    updated = _remove_jsonc_member(raw, root, "workbench.colorTheme")
+    if updated is None:
+        return False
+    atomic_write_text(settings_path, updated)
     return True
 
 

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pigmint.config import DEFAULT_TARGETS, PigmintConfig
 from pigmint.engine import PigmintEngine
+from pigmint.oklab import hex_to_rgb
 from pigmint.palette import EXTRACT_MODES, Palette
 from pigmint.state import PigmintPaths, load_state
 from pigmint.watcher import is_watcher_running
@@ -21,12 +23,45 @@ try:
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+    gi.require_version("Pango", "1.0")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 except (ImportError, ValueError) as exc:  # pragma: no cover - verified inside Mint container
+    Gdk = None  # type: ignore[assignment]
+    GdkPixbuf = None  # type: ignore[assignment]
+    GLib = None  # type: ignore[assignment]
     Gtk = None  # type: ignore[assignment]
+    Pango = None  # type: ignore[assignment]
     _GTK_IMPORT_ERROR: Optional[Exception] = exc
 else:
     _GTK_IMPORT_ERROR = None
+
+
+_SWATCH_SPECS: Tuple[Tuple[str, str], ...] = (
+    ("Accent", "accent"),
+    ("Secondary", "secondary"),
+    ("Bg", "background"),
+    ("Panel", "panel_bg"),
+    ("Fg", "foreground"),
+    ("Folder", "folder_body"),
+    ("Red", "red"),
+    ("Green", "green"),
+    ("Yellow", "yellow"),
+    ("Blue", "blue"),
+    ("Magenta", "magenta"),
+    ("Cyan", "cyan"),
+)
+
+_TARGET_LABELS: Dict[str, str] = {
+    "wallpaper": "Desktop Wallpaper",
+    "cinnamon_gtk": "Cinnamon & GTK",
+    "icons": "Folder Icons",
+    "xed": "Xed Editor",
+    "terminals": "Ghostty & Terminals",
+    "firefox": "Firefox",
+    "chromium": "Helium & Chromium",
+    "vscode": "VS Code",
+    "apps": "btop / Qt / Custom",
+}
 
 
 def _discover_wallpapers(home: Path) -> List[Path]:
@@ -55,47 +90,249 @@ def _discover_wallpapers(home: Path) -> List[Path]:
     return found
 
 
-def _create_swatch_css_provider(palette: Palette) -> "Gtk.CssProvider":
-    provider = Gtk.CssProvider()
-    css = f"""
+def _resolve_icon_path() -> Optional[Path]:
+    candidates = [
+        Path(__file__).resolve().parent / "assets" / "pigmint.svg",
+        Path(__file__).resolve().parent.parent / "favicon.svg",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _hex_to_rgb_float(hex_color: str) -> Tuple[float, float, float]:
+    try:
+        r, g, b = hex_to_rgb(hex_color)
+        return r / 255.0, g / 255.0, b / 255.0
+    except Exception:
+        return 0.5, 0.5, 0.5
+
+
+def _contrast_grade(ratio: float) -> str:
+    if ratio >= 7.0:
+        return "AAA"
+    if ratio >= 4.5:
+        return "AA"
+    return "LOW"
+
+
+def _paths_equal(a: Optional[Path], b: Optional[Path]) -> bool:
+    if a is None or b is None:
+        return False
+    try:
+        return a.resolve() == b.resolve()
+    except Exception:
+        return a == b
+
+
+def _rounded_rect_path(
+    cr: Any, x: float, y: float, width: float, height: float, radius: float
+) -> None:
+    if width <= 0 or height <= 0:
+        return
+    r = max(0.0, min(radius, width / 2.0, height / 2.0))
+    cr.new_sub_path()
+    if r <= 0.01:
+        cr.rectangle(x, y, width, height)
+        return
+    cr.arc(x + width - r, y + r, r, -math.pi / 2.0, 0.0)
+    cr.arc(x + width - r, y + height - r, r, 0.0, math.pi / 2.0)
+    cr.arc(x + r, y + height - r, r, math.pi / 2.0, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3.0 * math.pi / 2.0)
+    cr.close_path()
+
+
+def _build_swatch_css(palette: Palette) -> str:
+    """Build scoped Pigmint CSS. Native GTK switch/check/radio assets are never touched."""
+    return f"""
     .pigmint-window {{
         background-color: {palette.window_bg};
         color: {palette.foreground};
     }}
+    .pigmint-window combobox button {{
+        background-image: none;
+        background-color: {palette.card_bg};
+        color: {palette.foreground};
+        border: 1px solid {palette.border};
+    }}
+    .pigmint-window scale highlight {{
+        background-image: none;
+        background-color: {palette.accent};
+    }}
+    .pigmint-header {{
+        background-color: {palette.header_bg};
+        color: {palette.foreground};
+        border: 1px solid {palette.border};
+        border-radius: 12px;
+        padding: 6px 10px;
+    }}
+    .pigmint-title {{
+        color: {palette.foreground};
+        font-size: 1.3em;
+        font-weight: bold;
+    }}
+    .pigmint-subtitle {{
+        color: {palette.dark_foreground};
+        font-size: 0.9em;
+    }}
     .pigmint-card {{
         background-color: {palette.card_bg};
         border: 1px solid {palette.border};
-        border-radius: 8px;
-        padding: 10px;
+        border-radius: 10px;
+        padding: 8px;
+    }}
+    .pigmint-section-title {{
+        color: {palette.foreground};
+        font-weight: bold;
+        font-size: 0.95em;
     }}
     .pigmint-accent-btn {{
         background-image: none;
         background-color: {palette.accent};
         color: {palette.on_accent};
         border: 1px solid {palette.accent_active};
-        border-radius: 6px;
+        border-radius: 8px;
+        padding: 5px 14px;
         font-weight: bold;
+        box-shadow: none;
+        text-shadow: none;
     }}
     .pigmint-accent-btn:hover {{
         background-image: none;
         background-color: {palette.accent_hover};
-    }}
-    switch:checked {{
-        background-image: none;
-        background-color: {palette.accent};
-    }}
-    scale highlight {{
-        background-image: none;
-        background-color: {palette.accent};
-    }}
-    checkbutton check:checked, radiobutton radio:checked {{
-        background-image: none;
-        background-color: {palette.accent};
-        border-color: {palette.accent};
         color: {palette.on_accent};
     }}
+    .pigmint-accent-btn:disabled {{
+        opacity: 0.55;
+    }}
+    .pigmint-secondary-btn {{
+        background-image: none;
+        background-color: {palette.panel_bg};
+        color: {palette.foreground};
+        border: 1px solid {palette.border};
+        border-radius: 8px;
+        padding: 5px 12px;
+        box-shadow: none;
+        text-shadow: none;
+    }}
+    .pigmint-secondary-btn:hover {{
+        background-image: none;
+        background-color: {palette.card_bg};
+        border-color: {palette.accent};
+    }}
+    .pigmint-seg-btn {{
+        background-image: none;
+        background-color: {palette.panel_bg};
+        color: {palette.foreground};
+        padding: 5px 10px;
+        font-weight: bold;
+        box-shadow: none;
+        text-shadow: none;
+    }}
+    .pigmint-seg-btn:hover {{
+        background-image: none;
+        background-color: {palette.card_bg};
+        color: {palette.foreground};
+    }}
+    .pigmint-seg-btn:checked {{
+        background-image: none;
+        background-color: {palette.accent};
+        color: {palette.on_accent};
+        border-color: {palette.accent_active};
+        font-weight: bold;
+    }}
+    .pigmint-seg-btn:checked:hover {{
+        background-image: none;
+        background-color: {palette.accent_hover};
+        color: {palette.on_accent};
+    }}
+    .pigmint-swatch-pill {{
+        background-image: none;
+        background-color: {palette.panel_bg};
+        border: 1px solid {palette.border};
+        border-radius: 8px;
+        padding: 4px;
+        min-height: 0;
+        box-shadow: none;
+        text-shadow: none;
+    }}
+    .pigmint-swatch-pill:hover {{
+        background-image: none;
+        background-color: {palette.card_bg};
+        border-color: {palette.accent};
+    }}
+    .pigmint-swatch-label {{
+        color: {palette.muted};
+        font-size: 0.82em;
+    }}
+    .pigmint-swatch-hex {{
+        color: {palette.foreground};
+        font-family: monospace;
+        font-size: 0.82em;
+    }}
+    .pigmint-badge {{
+        background-color: {palette.panel_bg};
+        color: {palette.foreground};
+        border: 1px solid {palette.border};
+        border-radius: 12px;
+        padding: 2px 8px;
+        font-weight: bold;
+        font-size: 0.9em;
+    }}
+    .pigmint-badge-mode {{
+        background-color: {palette.accent};
+        color: {palette.on_accent};
+        border-color: {palette.accent_active};
+    }}
+    .pigmint-thumb {{
+        background-color: transparent;
+        background-image: none;
+        border: 2px solid transparent;
+        border-radius: 9px;
+        padding: 2px;
+    }}
+    .pigmint-thumb:hover {{
+        border-color: {palette.border};
+    }}
+    .pigmint-thumb-active {{
+        border-color: {palette.accent};
+        background-color: {palette.panel_bg};
+    }}
+    .pigmint-thumb-tile {{
+        padding: 4px;
+    }}
+    .pigmint-thumb-tile:hover {{
+        border-color: {palette.border};
+    }}
+    .pigmint-thumb-tile.pigmint-thumb-active,
+    .pigmint-thumb-tile.pigmint-thumb-active:hover {{
+        border-color: {palette.accent};
+        background-color: {palette.panel_bg};
+    }}
+    .pigmint-thumb-label {{
+        color: {palette.muted};
+        font-size: 0.82em;
+    }}
+    .pigmint-status-bar {{
+        background-color: {palette.header_bg};
+        border: 1px solid {palette.border};
+        border-radius: 10px;
+        padding: 4px 8px;
+    }}
+    .pigmint-status-label {{
+        color: {palette.foreground};
+    }}
+    .pigmint-spinner {{
+        color: {palette.accent};
+    }}
     """
-    provider.load_from_data(css.encode("utf-8"))
+
+
+def _create_swatch_css_provider(palette: Palette) -> "Gtk.CssProvider":
+    """Create a scoped CSS provider for the current palette."""
+    provider = Gtk.CssProvider()
+    provider.load_from_data(_build_swatch_css(palette).encode("utf-8"))
     return provider
 
 
@@ -109,10 +346,21 @@ class PigmintWindow:
         self.palette: Optional[Palette] = None
         self.current_wallpaper: Optional[Path] = initial_wallpaper
         self._watch_proc: Optional[subprocess.Popen[str]] = None
+        self._watch_guard = False
         self._css_provider: Optional[Gtk.CssProvider] = None
+        self._preview_pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+        self._gallery_tiles: List[Tuple[Path, Gtk.EventBox]] = []
+        self._active_tile: Optional[Gtk.EventBox] = None
+        self._swatch_states: List[Dict[str, Any]] = []
+        self._icon_path: Optional[Path] = None
+        self._busy = False
+        self._destroyed = False
+        self._recompute_timer_id: Optional[int] = None
+        self._extract_gen = 0
+        self._accent_guard = False
 
+        state = load_state(self.paths)
         if self.current_wallpaper is None:
-            state = load_state(self.paths)
             if state.get("wallpaper") and Path(str(state["wallpaper"])).is_file():
                 self.current_wallpaper = Path(str(state["wallpaper"]))
             else:
@@ -121,146 +369,343 @@ class PigmintWindow:
                     self.current_wallpaper = discovered[0]
 
         self.window = Gtk.Window(title="Pigmint — Linux Mint Wallpaper Theme Studio")
-        self.window.set_default_size(940, 620)
+        self.window.set_default_size(980, 660)
+        self.window.set_size_request(900, 640)
         self.window.set_border_width(12)
         self.window.get_style_context().add_class("pigmint-window")
         self.window.connect("destroy", self._on_destroy)
+        self._apply_window_icon()
 
-        root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
-        self.window.add(root)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.set_vexpand(True)
+        self.window.add(outer)
 
-        # Left pane: wallpaper picker + preview + quick gallery
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        left.set_size_request(370, -1)
-        root.pack_start(left, False, False, 0)
+        # Top bar: crisp dedicated Pigmint icon + title + subtitle
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        header.get_style_context().add_class("pigmint-header")
+        outer.pack_start(header, False, False, 0)
+
+        header_icon = Gtk.Image()
+        header_icon.set_size_request(28, 28)
+        header_icon.set_valign(Gtk.Align.CENTER)
+        if self._icon_path is not None:
+            try:
+                header_pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    str(self._icon_path), 56, 56, True
+                )
+                header_icon.set_from_pixbuf(header_pb)
+                header_icon.set_pixel_size(28)
+            except Exception:
+                try:
+                    header_pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        str(self._icon_path), 28, 28, True
+                    )
+                    header_icon.set_from_pixbuf(header_pb)
+                except Exception:
+                    pass
+        header.pack_start(header_icon, False, False, 0)
+
+        title_label = Gtk.Label(label="Pigmint")
+        title_label.get_style_context().add_class("pigmint-title")
+        title_label.set_xalign(0.0)
+        header.pack_start(title_label, False, False, 0)
+
+        subtitle_label = Gtk.Label(label="Wallpaper Theme Studio · Linux Mint Cinnamon")
+        subtitle_label.get_style_context().add_class("pigmint-subtitle")
+        subtitle_label.set_valign(Gtk.Align.CENTER)
+        header.pack_start(subtitle_label, False, False, 0)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        content.set_vexpand(True)
+        outer.pack_start(content, True, True, 0)
+
+        # ------------------------------------------------------------------
+        # Fixed-width left column: wallpaper picker, preview, gallery
+        # ------------------------------------------------------------------
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        left.set_size_request(368, -1)
+        left.set_hexpand(False)
+        content.pack_start(left, False, False, 0)
 
         picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        choose_btn = Gtk.Button(label="Choose Wallpaper…")
-        choose_btn.connect("clicked", self._on_choose_wallpaper)
-        picker_row.pack_start(choose_btn, True, True, 0)
-        self.path_label = Gtk.Label(label="No wallpaper selected")
-        self.path_label.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
-        self.path_label.set_xalign(0.0)
-        picker_row.pack_start(self.path_label, True, True, 0)
+        self.choose_btn = Gtk.Button(label="Choose Wallpaper…")
+        self.choose_btn.get_style_context().add_class("pigmint-secondary-btn")
+        self.choose_btn.connect("clicked", self._on_choose_wallpaper)
+        picker_row.pack_start(self.choose_btn, True, True, 0)
         left.pack_start(picker_row, False, False, 0)
 
-        preview_frame = Gtk.Frame()
-        preview_frame.get_style_context().add_class("pigmint-card")
-        self.preview_image = Gtk.Image()
-        self.preview_image.set_size_request(350, 220)
-        preview_frame.add(self.preview_image)
-        left.pack_start(preview_frame, False, False, 0)
+        preview_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        preview_card.get_style_context().add_class("pigmint-card")
+        self.preview_area = Gtk.DrawingArea()
+        self.preview_area.set_size_request(348, 196)
+        self.preview_area.set_hexpand(False)
+        self.preview_area.set_vexpand(False)
+        self.preview_area.set_halign(Gtk.Align.CENTER)
+        self.preview_area.connect("draw", self._draw_preview_cover)
+        preview_card.pack_start(self.preview_area, False, False, 0)
+        left.pack_start(preview_card, False, False, 0)
 
-        gallery_lbl = Gtk.Label(label="System & Pictures Wallpapers")
-        gallery_lbl.set_xalign(0.0)
-        left.pack_start(gallery_lbl, False, False, 0)
+        self.path_label = Gtk.Label(label="No wallpaper selected")
+        self.path_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.path_label.set_max_width_chars(24)
+        self.path_label.set_single_line_mode(True)
+        self.path_label.set_xalign(0.0)
+        self.path_label.get_style_context().add_class("pigmint-subtitle")
+        left.pack_start(self.path_label, False, False, 0)
+
+        gallery_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        gallery_card.get_style_context().add_class("pigmint-card")
+        gallery_card.set_vexpand(True)
+        gallery_title = Gtk.Label(label="Wallpapers")
+        gallery_title.set_xalign(0.0)
+        gallery_title.get_style_context().add_class("pigmint-section-title")
+        gallery_card.pack_start(gallery_title, False, False, 0)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        scroll.set_vexpand(True)
         self.gallery_flow = Gtk.FlowBox()
+        self.gallery_flow.set_homogeneous(True)
+        self.gallery_flow.set_min_children_per_line(3)
         self.gallery_flow.set_max_children_per_line(3)
-        self.gallery_flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.gallery_flow.connect("child-activated", self._on_gallery_selected)
+        self.gallery_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.gallery_flow.set_column_spacing(6)
+        self.gallery_flow.set_row_spacing(6)
+        self.gallery_flow.set_valign(Gtk.Align.START)
+        self.gallery_flow.set_hexpand(True)
         scroll.add(self.gallery_flow)
-        left.pack_start(scroll, True, True, 0)
+        gallery_card.pack_start(scroll, True, True, 0)
+        left.pack_start(gallery_card, True, True, 0)
 
-        # Right pane: controls, live palette swatches, targets, actions
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        root.pack_start(right, True, True, 0)
+        # ------------------------------------------------------------------
+        # Fixed-layout right column: controls, live palette, targets, actions
+        # ------------------------------------------------------------------
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        right.set_hexpand(True)
+        content.pack_start(right, True, True, 0)
 
-        # Controls grid
-        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
-        right.pack_start(grid, False, False, 0)
+        # Controls card
+        controls_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        controls_card.get_style_context().add_class("pigmint-card")
+        right.pack_start(controls_card, False, False, 0)
 
-        grid.attach(Gtk.Label(label="Appearance Mode:", xalign=0.0), 0, 0, 1, 1)
-        mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=6)
+        grid.set_hexpand(True)
+        controls_card.pack_start(grid, False, False, 0)
+
+        def _form_label(text: str) -> "Gtk.Label":
+            lbl = Gtk.Label(label=text)
+            lbl.set_xalign(0.0)
+            lbl.set_size_request(126, -1)
+            lbl.set_valign(Gtk.Align.CENTER)
+            return lbl
+
+        # Appearance mode: linked segmented toggle buttons
+        grid.attach(_form_label("Appearance Mode:"), 0, 0, 1, 1)
+        mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        mode_box.set_homogeneous(True)
+        mode_box.set_hexpand(True)
+        mode_box.get_style_context().add_class("linked")
         self.rb_auto = Gtk.RadioButton.new_with_label_from_widget(None, "Auto")
         self.rb_dark = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Dark")
         self.rb_light = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Light")
         for val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
+            rb.set_mode(False)
+            rb.get_style_context().add_class("pigmint-seg-btn")
+            rb.set_hexpand(True)
             if self.config.mode == val:
                 rb.set_active(True)
+        for _val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
             rb.connect("toggled", self._on_param_changed)
-            mode_box.pack_start(rb, False, False, 0)
+            mode_box.pack_start(rb, True, True, 0)
         grid.attach(mode_box, 1, 0, 1, 1)
 
-        grid.attach(Gtk.Label(label="Extraction Mode:", xalign=0.0), 0, 1, 1, 1)
+        # Extraction mode
+        grid.attach(_form_label("Extraction Mode:"), 0, 1, 1, 1)
         self.extract_combo = Gtk.ComboBoxText()
         for idx, em in enumerate(EXTRACT_MODES):
             self.extract_combo.append_text(em)
             if em == self.config.extract_mode:
                 self.extract_combo.set_active(idx)
+        self.extract_combo.set_hexpand(True)
         self.extract_combo.connect("changed", self._on_param_changed)
         grid.attach(self.extract_combo, 1, 1, 1, 1)
 
-        grid.attach(Gtk.Label(label="Surface Tint:", xalign=0.0), 0, 2, 1, 1)
+        # Surface tint
+        grid.attach(_form_label("Surface Tint:"), 0, 2, 1, 1)
         self.tint_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05)
+        self.tint_scale.set_draw_value(False)
         self.tint_scale.set_value(self.config.surface_tint)
         self.tint_scale.set_hexpand(True)
-        self.tint_scale.connect("value-changed", self._on_param_changed)
-        grid.attach(self.tint_scale, 1, 2, 1, 1)
+        self.tint_scale.set_size_request(-1, 26)
+        self.tint_readout = Gtk.Label(label=f"{int(round(self.config.surface_tint * 100))}%")
+        self.tint_readout.set_width_chars(5)
+        self.tint_readout.set_xalign(1.0)
+        self.tint_readout.set_valign(Gtk.Align.CENTER)
+        self.tint_scale.connect("value-changed", self._on_tint_changed)
+        tint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tint_row.pack_start(self.tint_scale, True, True, 0)
+        tint_row.pack_start(self.tint_readout, False, False, 0)
+        grid.attach(tint_row, 1, 2, 1, 1)
 
-        grid.attach(Gtk.Label(label="Saturation:", xalign=0.0), 0, 3, 1, 1)
-        self.sat_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.3, 1.7, 0.05)
+        # Saturation
+        grid.attach(_form_label("Saturation:"), 0, 3, 1, 1)
+        self.sat_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.2, 1.8, 0.05)
+        self.sat_scale.set_draw_value(False)
         self.sat_scale.set_value(self.config.saturation)
         self.sat_scale.set_hexpand(True)
-        self.sat_scale.connect("value-changed", self._on_param_changed)
-        grid.attach(self.sat_scale, 1, 3, 1, 1)
+        self.sat_scale.set_size_request(-1, 26)
+        self.sat_readout = Gtk.Label(label=f"{self.config.saturation:.2f}×")
+        self.sat_readout.set_width_chars(5)
+        self.sat_readout.set_xalign(1.0)
+        self.sat_readout.set_valign(Gtk.Align.CENTER)
+        self.sat_scale.connect("value-changed", self._on_sat_changed)
+        sat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sat_row.pack_start(self.sat_scale, True, True, 0)
+        sat_row.pack_start(self.sat_readout, False, False, 0)
+        grid.attach(sat_row, 1, 3, 1, 1)
 
-        grid.attach(Gtk.Label(label="Accent Override:", xalign=0.0), 0, 4, 1, 1)
+        # Accent override
+        grid.attach(_form_label("Accent Override:"), 0, 4, 1, 1)
         acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.override_check = Gtk.CheckButton(label="Custom")
-        self.override_check.connect("toggled", self._on_param_changed)
         self.accent_btn = Gtk.ColorButton()
-        self.accent_btn.connect("color-set", self._on_param_changed)
+        self.accent_btn.set_valign(Gtk.Align.CENTER)
+        try:
+            self.accent_btn.set_rgba(Gdk.RGBA(0.22, 0.74, 0.97, 1.0))
+        except Exception:
+            pass
+        raw_override = state.get("accent_override")
+        if isinstance(raw_override, str) and raw_override.strip():
+            if self._set_accent_button_hex(raw_override.strip()):
+                self.override_check.set_active(True)
+        elif isinstance(state.get("accent"), str) and str(state.get("accent")).strip():
+            self._set_accent_button_hex(str(state.get("accent")).strip())
+        self.override_check.connect("toggled", self._on_override_toggled)
+        self.accent_btn.connect("color-set", self._on_accent_color_set)
+        self.accent_btn.set_sensitive(self.override_check.get_active())
         acc_box.pack_start(self.override_check, False, False, 0)
         acc_box.pack_start(self.accent_btn, False, False, 0)
         grid.attach(acc_box, 1, 4, 1, 1)
 
-        # Live Swatch Grid
-        swatch_frame = Gtk.Frame(label="Extracted Palette & WCAG Contrast")
-        swatch_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        swatch_box.set_border_width(8)
-        swatch_frame.add(swatch_box)
-        self.swatch_row = Gtk.FlowBox()
-        self.swatch_row.set_max_children_per_line(6)
-        self.swatch_row.set_selection_mode(Gtk.SelectionMode.NONE)
-        swatch_box.pack_start(self.swatch_row, False, False, 0)
-        self.contrast_label = Gtk.Label(label="Select a wallpaper to preview colors")
-        self.contrast_label.set_xalign(0.0)
-        swatch_box.pack_start(self.contrast_label, False, False, 0)
-        right.pack_start(swatch_frame, False, False, 0)
+        # Extracted palette & WCAG contrast card (swatches created once, updated in place)
+        palette_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        palette_card.get_style_context().add_class("pigmint-card")
+        right.pack_start(palette_card, False, False, 0)
 
-        # Targets checkboxes
-        targets_frame = Gtk.Frame(label="System Targets")
-        targets_grid = Gtk.Grid(column_spacing=14, row_spacing=6)
-        targets_grid.set_border_width(8)
-        targets_frame.add(targets_grid)
+        palette_title = Gtk.Label(label="Extracted Palette & WCAG Contrast")
+        palette_title.set_xalign(0.0)
+        palette_title.get_style_context().add_class("pigmint-section-title")
+        palette_card.pack_start(palette_title, False, False, 0)
+
+        self.swatch_grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        self.swatch_grid.set_column_homogeneous(True)
+        self.swatch_grid.set_row_homogeneous(True)
+        self.swatch_grid.set_hexpand(True)
+        for i, (label, _attr) in enumerate(_SWATCH_SPECS):
+            btn = Gtk.Button()
+            btn.get_style_context().add_class("flat")
+            btn.get_style_context().add_class("pigmint-swatch-pill")
+            btn.set_hexpand(True)
+            btn.set_tooltip_text(f"Click to copy {label} hex color")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            da = Gtk.DrawingArea()
+            da.set_size_request(-1, 20)
+            da.set_hexpand(True)
+            da.set_valign(Gtk.Align.CENTER)
+            state: Dict[str, Any] = {
+                "hex": "#000000",
+                "name_lbl": None,
+                "hex_lbl": None,
+                "area": da,
+            }
+            self._swatch_states.append(state)
+            da.connect("draw", self._draw_swatch, i)
+            inner.pack_start(da, False, True, 0)
+
+            name_lbl = Gtk.Label(label=label)
+            name_lbl.set_xalign(0.5)
+            name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            name_lbl.set_max_width_chars(10)
+            name_lbl.get_style_context().add_class("pigmint-swatch-label")
+            inner.pack_start(name_lbl, False, False, 0)
+
+            hex_lbl = Gtk.Label(label="#000000")
+            hex_lbl.set_xalign(0.5)
+            hex_lbl.set_width_chars(7)
+            hex_lbl.set_max_width_chars(7)
+            hex_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            hex_lbl.get_style_context().add_class("pigmint-swatch-hex")
+            inner.pack_start(hex_lbl, False, False, 0)
+
+            state["name_lbl"] = name_lbl
+            state["hex_lbl"] = hex_lbl
+            btn.add(inner)
+            btn.connect("clicked", self._on_swatch_clicked, i)
+            self.swatch_grid.attach(btn, i % 6, i // 6, 1, 1)
+        palette_card.pack_start(self.swatch_grid, False, False, 0)
+
+        contrast_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.mode_badge = Gtk.Label(label="—")
+        self.mode_badge.get_style_context().add_class("pigmint-badge")
+        self.mode_badge.get_style_context().add_class("pigmint-badge-mode")
+        self.mode_badge.set_width_chars(6)
+        self.mode_badge.set_size_request(-1, 24)
+        self.mode_badge.set_xalign(0.5)
+        self.mode_badge.set_valign(Gtk.Align.CENTER)
+
+        self.body_badge = Gtk.Label(label="Body —")
+        self.body_badge.get_style_context().add_class("pigmint-badge")
+        self.body_badge.set_width_chars(17)
+        self.body_badge.set_size_request(-1, 24)
+        self.body_badge.set_xalign(0.5)
+        self.body_badge.set_valign(Gtk.Align.CENTER)
+
+        self.accent_badge = Gtk.Label(label="Accent —")
+        self.accent_badge.get_style_context().add_class("pigmint-badge")
+        self.accent_badge.set_width_chars(17)
+        self.accent_badge.set_size_request(-1, 24)
+        self.accent_badge.set_xalign(0.5)
+        self.accent_badge.set_valign(Gtk.Align.CENTER)
+
+        contrast_row.pack_start(self.mode_badge, False, False, 0)
+        contrast_row.pack_start(self.body_badge, False, False, 0)
+        contrast_row.pack_start(self.accent_badge, False, False, 0)
+        palette_card.pack_start(contrast_row, False, False, 0)
+
+        # Targets card: 3x3 homogeneous grid of native Mint-Y checkboxes
+        targets_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        targets_card.get_style_context().add_class("pigmint-card")
+        right.pack_start(targets_card, False, False, 0)
+
+        targets_title = Gtk.Label(label="System Targets")
+        targets_title.set_xalign(0.0)
+        targets_title.get_style_context().add_class("pigmint-section-title")
+        targets_card.pack_start(targets_title, False, False, 0)
+
+        targets_grid = Gtk.Grid(column_spacing=8, row_spacing=4)
+        targets_grid.set_column_homogeneous(True)
+        targets_grid.set_row_homogeneous(True)
+        targets_grid.set_hexpand(True)
         self.target_checks: Dict[str, Gtk.CheckButton] = {}
-        labels = {
-            "wallpaper": "Desktop Wallpaper",
-            "cinnamon_gtk": "Cinnamon & GTK3/4",
-            "icons": "Folder Icons",
-            "xed": "Xed Editor",
-            "terminals": "Ghostty / GNOME Term / PTYs",
-            "firefox": "Firefox",
-            "chromium": "Helium / Chromium / Chrome",
-            "vscode": "VS Code",
-            "apps": "btop / Qt / Custom",
-        }
         for i, key in enumerate(DEFAULT_TARGETS.keys()):
-            cb = Gtk.CheckButton(label=labels.get(key, key))
+            cb = Gtk.CheckButton(label=_TARGET_LABELS.get(key, key))
             cb.set_active(self.config.targets.get(key, True))
             self.target_checks[key] = cb
             targets_grid.attach(cb, i % 3, i // 3, 1, 1)
-        right.pack_start(targets_frame, False, False, 0)
+        targets_card.pack_start(targets_grid, False, False, 0)
 
-        # Watcher toggle & Action buttons
-        bottom_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # Bottom bar: fixed height, watch switch + status + actions
+        bottom_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        bottom_bar.get_style_context().add_class("pigmint-status-bar")
+        bottom_bar.set_size_request(-1, 44)
         right.pack_end(bottom_bar, False, False, 0)
 
         watch_lbl = Gtk.Label(label="Auto-Watch Wallpaper")
+        watch_lbl.set_valign(Gtk.Align.CENTER)
         self.watch_switch = Gtk.Switch()
+        self.watch_switch.set_valign(Gtk.Align.CENTER)
         self._external_watcher = is_watcher_running(self.paths)
         if self._external_watcher:
             self.watch_switch.set_active(True)
@@ -270,23 +715,125 @@ class PigmintWindow:
 
         self.status_label = Gtk.Label(label="Ready")
         self.status_label.set_xalign(0.0)
-        self.status_label.set_ellipsize(3)
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status_label.set_single_line_mode(True)
+        self.status_label.set_max_width_chars(24)
+        self.status_label.set_hexpand(True)
+        self.status_label.set_valign(Gtk.Align.CENTER)
+        self.status_label.get_style_context().add_class("pigmint-status-label")
         bottom_bar.pack_start(self.status_label, True, True, 0)
 
-        reset_btn = Gtk.Button(label="Reset Mint Default")
-        reset_btn.connect("clicked", self._on_reset_clicked)
-        bottom_bar.pack_end(reset_btn, False, False, 0)
+        spinner_slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        spinner_slot.set_size_request(18, 18)
+        spinner_slot.set_valign(Gtk.Align.CENTER)
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_size_request(16, 16)
+        self.spinner.get_style_context().add_class("pigmint-spinner")
+        self.spinner.set_no_show_all(True)
+        self.spinner.hide()
+        spinner_slot.pack_start(self.spinner, True, True, 0)
+        bottom_bar.pack_start(spinner_slot, False, False, 0)
 
-        self.apply_btn = Gtk.Button(label="Apply Theme to Mint")
+        self.apply_btn = Gtk.Button(label="Apply Theme")
         self.apply_btn.get_style_context().add_class("suggested-action")
         self.apply_btn.get_style_context().add_class("pigmint-accent-btn")
+        self.apply_btn.set_valign(Gtk.Align.CENTER)
         self.apply_btn.connect("clicked", self._on_apply_clicked)
         bottom_bar.pack_end(self.apply_btn, False, False, 0)
 
+        self.reset_btn = Gtk.Button(label="Reset")
+        self.reset_btn.get_style_context().add_class("pigmint-secondary-btn")
+        self.reset_btn.set_tooltip_text("Restore Linux Mint defaults")
+        self.reset_btn.set_valign(Gtk.Align.CENTER)
+        self.reset_btn.connect("clicked", self._on_reset_clicked)
+        bottom_bar.pack_end(self.reset_btn, False, False, 0)
+
+        self.undo_btn = Gtk.Button(label="Undo")
+        self.undo_btn.get_style_context().add_class("pigmint-secondary-btn")
+        self.undo_btn.set_tooltip_text("Revert to the previous applied theme")
+        self.undo_btn.set_valign(Gtk.Align.CENTER)
+        self.undo_btn.connect("clicked", self._on_undo_clicked)
+        bottom_bar.pack_end(self.undo_btn, False, False, 0)
+
         self._populate_gallery()
+        self._update_undo_sensitivity()
+        self.accent_btn.set_sensitive(self.override_check.get_active())
         if self.current_wallpaper is not None:
             self._load_wallpaper_preview(self.current_wallpaper)
             self._recompute_palette()
+
+    def _apply_window_icon(self) -> None:
+        self._icon_path = _resolve_icon_path()
+        if self._icon_path is None:
+            return
+        try:
+            icon_pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                str(self._icon_path), 64, 64, True
+            )
+        except Exception:
+            return
+        try:
+            self.window.set_icon(icon_pixbuf)
+        except Exception:
+            pass
+        try:
+            Gtk.Window.set_default_icon(icon_pixbuf)
+        except Exception:
+            pass
+
+    def _set_status(self, text: str, tooltip: Optional[str] = None) -> None:
+        try:
+            self.status_label.set_text(text)
+            self.status_label.set_tooltip_text(text if tooltip is None else tooltip)
+        except Exception:
+            pass
+
+    def _update_undo_sensitivity(self) -> None:
+        try:
+            can_undo = False
+            if not self._busy:
+                try:
+                    can_undo = len(self.engine.get_history()) >= 2
+                except Exception:
+                    can_undo = False
+            self.undo_btn.set_sensitive(can_undo)
+        except Exception:
+            pass
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        try:
+            controls: List[object] = [
+                self.apply_btn,
+                self.undo_btn,
+                self.reset_btn,
+                self.choose_btn,
+                self.rb_auto,
+                self.rb_dark,
+                self.rb_light,
+                self.extract_combo,
+                self.tint_scale,
+                self.sat_scale,
+                self.override_check,
+                self.accent_btn,
+                self.gallery_flow,
+            ]
+            controls.extend(self.target_checks.values())
+            for ctrl in controls:
+                try:
+                    ctrl.set_sensitive(not busy)  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            if busy:
+                self.spinner.show()
+                self.spinner.start()
+            else:
+                self.accent_btn.set_sensitive(self.override_check.get_active())
+                self._update_undo_sensitivity()
+                self.spinner.stop()
+                self.spinner.hide()
+        except Exception:
+            pass
 
     def _selected_mode(self) -> str:
         if self.rb_dark.get_active():
@@ -301,102 +848,440 @@ class PigmintWindow:
         rgba = self.accent_btn.get_rgba()
         return f"#{int(rgba.red * 255):02x}{int(rgba.green * 255):02x}{int(rgba.blue * 255):02x}"
 
-    def _populate_gallery(self) -> None:
-        for wp in _discover_wallpapers(self.paths.home)[:12]:
+    def _set_accent_button_hex(self, hex_color: str) -> bool:
+        try:
+            r, g, b = hex_to_rgb(hex_color)
+            self._accent_guard = True
             try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), 100, 64, True)
+                self.accent_btn.set_rgba(Gdk.RGBA(r / 255.0, g / 255.0, b / 255.0, 1.0))
+            finally:
+                self._accent_guard = False
+            return True
+        except Exception:
+            self._accent_guard = False
+            return False
+
+    def _on_override_toggled(self, _widget: object) -> None:
+        try:
+            self.accent_btn.set_sensitive(
+                self.override_check.get_active() and not self._busy
+            )
+        except Exception:
+            pass
+        self._schedule_recompute()
+
+    def _on_accent_color_set(self, _widget: object) -> None:
+        if self._accent_guard:
+            return
+        self._schedule_recompute()
+
+    def _populate_gallery(self) -> None:
+        self._gallery_tiles.clear()
+        self._active_tile = None
+        wallpapers = _discover_wallpapers(self.paths.home)[:12]
+        if self.current_wallpaper is not None and self.current_wallpaper.is_file():
+            if not any(_paths_equal(wp, self.current_wallpaper) for wp in wallpapers):
+                wallpapers.insert(0, self.current_wallpaper)
+        for wp in wallpapers:
+            self._add_gallery_tile(wp)
+        if wallpapers:
+            threading.Thread(
+                target=self._load_gallery_thumbnails,
+                args=(list(wallpapers),),
+                daemon=True,
+            ).start()
+
+    def _add_gallery_tile(self, wp: Path) -> bool:
+        if any(_paths_equal(existing, wp) for existing, _tile in self._gallery_tiles):
+            return False
+        tile = Gtk.EventBox()
+        tile.get_style_context().add_class("pigmint-thumb")
+        tile.get_style_context().add_class("pigmint-thumb-tile")
+        tile.set_halign(Gtk.Align.CENTER)
+        tile.set_valign(Gtk.Align.START)
+        tile.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        tile.connect("button-press-event", self._on_gallery_tile_clicked, wp)
+
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        inner.set_halign(Gtk.Align.CENTER)
+        inner._pigmint_path = wp  # type: ignore[attr-defined]
+        tile._pigmint_path = wp  # type: ignore[attr-defined]
+
+        da = Gtk.DrawingArea()
+        da.set_size_request(96, 60)
+        da.set_halign(Gtk.Align.CENTER)
+        da.set_valign(Gtk.Align.START)
+        da._pigmint_pixbuf = None  # type: ignore[attr-defined]
+        da.connect("draw", self._draw_gallery_thumb)
+        tile._pigmint_drawing_area = da  # type: ignore[attr-defined]
+        inner.pack_start(da, False, False, 0)
+
+        lbl = Gtk.Label(label=wp.name)
+        lbl.set_width_chars(12)
+        lbl.set_max_width_chars(12)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl.set_xalign(0.5)
+        lbl.get_style_context().add_class("pigmint-thumb-label")
+        inner.pack_start(lbl, False, False, 0)
+
+        tile.add(inner)
+        self.gallery_flow.add(tile)
+        tile.show_all()
+        self._gallery_tiles.append((wp, tile))
+        return True
+
+    def _load_gallery_thumbnails(self, wallpapers: List[Path]) -> None:
+        for wp in wallpapers:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), 192, 120, True)
             except Exception:
+                pb = None
+            if pb is None:
                 continue
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            img = Gtk.Image.new_from_pixbuf(pb)
-            lbl = Gtk.Label(label=wp.name)
-            lbl.set_max_width_chars(14)
-            lbl.set_ellipsize(3)
-            box.pack_start(img, False, False, 0)
-            box.pack_start(lbl, False, False, 0)
-            box._pigmint_path = wp  # type: ignore[attr-defined]
-            self.gallery_flow.add(box)
+            try:
+                GLib.idle_add(self._on_gallery_thumb_loaded, wp, pb)
+            except Exception:
+                return
+
+    def _on_gallery_thumb_loaded(self, wp: Path, pb: object) -> bool:
+        if self._destroyed:
+            return False
+        for existing, tile in self._gallery_tiles:
+            if _paths_equal(existing, wp):
+                da = getattr(tile, "_pigmint_drawing_area", None)
+                if da is not None:
+                    da._pigmint_pixbuf = pb  # type: ignore[attr-defined]
+                    try:
+                        da.queue_draw()
+                    except Exception:
+                        pass
+                break
+        return False
+
+    def _select_wallpaper(self, path: Path) -> None:
+        self._load_wallpaper_preview(path)
+        self._recompute_palette()
 
     def _load_wallpaper_preview(self, path: Path) -> None:
         self.current_wallpaper = path
-        self.path_label.set_text(path.name)
+        width = 0
+        height = 0
+        self._preview_pixbuf = None
         try:
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 340, 210, True)
-            self.preview_image.set_from_pixbuf(pb)
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 1400, 1400, True)
+            self._preview_pixbuf = pb
+            try:
+                _fmt, width, height = GdkPixbuf.Pixbuf.get_file_info(str(path))
+            except Exception:
+                width, height = pb.get_width(), pb.get_height()
+        except Exception:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 700, 400, True)
+                self._preview_pixbuf = pb
+                width, height = pb.get_width(), pb.get_height()
+            except Exception:
+                self._preview_pixbuf = None
+
+        if width and height:
+            self.path_label.set_text(f"{path.name} • {int(width)}×{int(height)}")
+        else:
+            self.path_label.set_text(path.name)
+        self.path_label.set_tooltip_text(str(path))
+        try:
+            self.preview_area.queue_draw()
         except Exception:
             pass
+        self._update_active_tile(path)
+
+    def _update_active_tile(self, path: Optional[Path]) -> None:
+        try:
+            target = path.resolve() if path is not None else None
+        except Exception:
+            target = path
+        active: Optional[Gtk.EventBox] = None
+        for wp, tile in self._gallery_tiles:
+            try:
+                is_active = target is not None and wp.resolve() == target
+            except Exception:
+                is_active = False
+            ctx = tile.get_style_context()
+            if is_active:
+                if not ctx.has_class("pigmint-thumb-active"):
+                    ctx.add_class("pigmint-thumb-active")
+                active = tile
+            elif ctx.has_class("pigmint-thumb-active"):
+                ctx.remove_class("pigmint-thumb-active")
+        self._active_tile = active
+
+    def _draw_preview_cover(self, widget: "Gtk.DrawingArea", cr: object) -> bool:
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        if width <= 1:
+            width = 348
+        if height <= 1:
+            height = 196
+
+        cr.save()  # type: ignore[attr-defined]
+        _rounded_rect_path(cr, 0.0, 0.0, float(width), float(height), 10.0)  # type: ignore[arg-type]
+        cr.clip()  # type: ignore[attr-defined]
+        pb = self._preview_pixbuf
+        if pb is not None:
+            pw = pb.get_width()
+            ph = pb.get_height()
+            if pw > 0 and ph > 0:
+                scale = max(width / float(pw), height / float(ph))
+                dx = (width - pw * scale) / 2.0
+                dy = (height - ph * scale) / 2.0
+                cr.translate(dx, dy)  # type: ignore[attr-defined]
+                cr.scale(scale, scale)  # type: ignore[attr-defined]
+                Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                cr.paint()  # type: ignore[attr-defined]
+        else:
+            bg = self.palette.card_bg if self.palette is not None else "#1f2937"
+            r, g, b = _hex_to_rgb_float(bg)
+            cr.set_source_rgb(r, g, b)  # type: ignore[attr-defined]
+            cr.rectangle(0, 0, width, height)  # type: ignore[attr-defined]
+            cr.fill()  # type: ignore[attr-defined]
+            cr.set_source_rgba(0.6, 0.65, 0.7, 0.75)  # type: ignore[attr-defined]
+            cr.select_font_face("Sans")  # type: ignore[attr-defined]
+            cr.set_font_size(13)  # type: ignore[attr-defined]
+            text = "No wallpaper selected"
+            ext = cr.text_extents(text)  # type: ignore[attr-defined]
+            cr.move_to((width - ext.width) / 2.0 - ext.x_bearing, (height - ext.height) / 2.0 - ext.y_bearing)  # type: ignore[attr-defined]
+            cr.show_text(text)  # type: ignore[attr-defined]
+        cr.restore()  # type: ignore[attr-defined]
+
+        border_color = self.palette.border if self.palette is not None else "#6b7280"
+        r, g, b = _hex_to_rgb_float(border_color)
+        cr.save()  # type: ignore[attr-defined]
+        _rounded_rect_path(  # type: ignore[arg-type]
+            cr, 0.5, 0.5, max(0.0, width - 1.0), max(0.0, height - 1.0), 9.5
+        )
+        cr.set_source_rgb(r, g, b)  # type: ignore[attr-defined]
+        cr.set_line_width(1.0)  # type: ignore[attr-defined]
+        cr.stroke()  # type: ignore[attr-defined]
+        cr.restore()  # type: ignore[attr-defined]
+        return False
+
+    def _draw_gallery_thumb(self, widget: "Gtk.DrawingArea", cr: object) -> bool:
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        if width <= 1:
+            width = 96
+        if height <= 1:
+            height = 60
+
+        pb = getattr(widget, "_pigmint_pixbuf", None)
+        cr.save()  # type: ignore[attr-defined]
+        _rounded_rect_path(cr, 0.0, 0.0, float(width), float(height), 6.0)  # type: ignore[attr-defined]
+        cr.clip()  # type: ignore[attr-defined]
+        if pb is not None:
+            pw = pb.get_width()
+            ph = pb.get_height()
+            if pw > 0 and ph > 0:
+                scale = max(width / float(pw), height / float(ph))
+                dx = (width - pw * scale) / 2.0
+                dy = (height - ph * scale) / 2.0
+                cr.translate(dx, dy)  # type: ignore[attr-defined]
+                cr.scale(scale, scale)  # type: ignore[attr-defined]
+                Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+                cr.paint()  # type: ignore[attr-defined]
+        else:
+            cr.set_source_rgba(0.35, 0.38, 0.43, 0.35)  # type: ignore[attr-defined]
+            cr.rectangle(0, 0, width, height)  # type: ignore[attr-defined]
+            cr.fill()  # type: ignore[attr-defined]
+        cr.restore()  # type: ignore[attr-defined]
+
+        cr.save()  # type: ignore[attr-defined]
+        _rounded_rect_path(  # type: ignore[arg-type]
+            cr, 0.5, 0.5, max(0.0, width - 1.0), max(0.0, height - 1.0), 5.5
+        )
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.22)  # type: ignore[attr-defined]
+        cr.set_line_width(1.0)  # type: ignore[attr-defined]
+        cr.stroke()  # type: ignore[attr-defined]
+        cr.restore()  # type: ignore[attr-defined]
+        return False
+
+    def _cancel_recompute_timer(self) -> None:
+        if self._recompute_timer_id is not None:
+            try:
+                GLib.source_remove(self._recompute_timer_id)
+            except Exception:
+                pass
+            self._recompute_timer_id = None
+
+    def _schedule_recompute(self, delay_ms: int = 120) -> None:
+        if self._destroyed:
+            return
+        self._cancel_recompute_timer()
+        if GLib is None:
+            self._recompute_palette()
+            return
+        try:
+            self._recompute_timer_id = GLib.timeout_add(
+                delay_ms, self._on_recompute_timeout
+            )
+        except Exception:
+            self._recompute_timer_id = None
+            self._recompute_palette()
+
+    def _on_recompute_timeout(self) -> bool:
+        self._recompute_timer_id = None
+        self._recompute_palette()
+        return False
 
     def _recompute_palette(self) -> None:
+        self._cancel_recompute_timer()
+        if self._destroyed:
+            return
         if self.current_wallpaper is None or not self.current_wallpaper.is_file():
             return
         try:
-            self.palette = self.engine.extract(
-                self.current_wallpaper,
-                mode=self._selected_mode(),
-                extract_mode=self.extract_combo.get_active_text() or "auto",
-                surface_tint=float(self.tint_scale.get_value()),
-                saturation=float(self.sat_scale.get_value()),
-                accent_override=self._selected_accent_override(),
-            )
-            self._render_swatches(self.palette)
+            wallpaper = self.current_wallpaper
+            mode = self._selected_mode()
+            extract_mode = self.extract_combo.get_active_text() or "auto"
+            surface_tint = float(self.tint_scale.get_value())
+            saturation = float(self.sat_scale.get_value())
+            accent_override = self._selected_accent_override()
         except Exception as exc:
-            self.status_label.set_text(f"Error: {exc}")
+            self._set_status(f"Error: {exc}")
+            return
+
+        self._extract_gen += 1
+        gen = self._extract_gen
+
+        def _worker() -> None:
+            try:
+                pal = self.engine.extract(
+                    wallpaper,
+                    mode=mode,
+                    extract_mode=extract_mode,
+                    surface_tint=surface_tint,
+                    saturation=saturation,
+                    accent_override=accent_override,
+                )
+            except Exception as exc:
+                try:
+                    GLib.idle_add(self._on_palette_error, gen, str(exc))
+                except Exception:
+                    pass
+                return
+            try:
+                GLib.idle_add(self._on_palette_ready, gen, pal)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_palette_ready(self, gen: int, pal: Palette) -> bool:
+        if self._destroyed or gen != self._extract_gen:
+            return False
+        self.palette = pal
+        try:
+            self._render_swatches(pal)
+        except Exception as exc:
+            self._set_status(f"Error: {exc}")
+        return False
+
+    def _on_palette_error(self, gen: int, message: str) -> bool:
+        if self._destroyed or gen != self._extract_gen:
+            return False
+        self._set_status(f"Error: {message}")
+        return False
 
     def _render_swatches(self, pal: Palette) -> None:
-        for child in self.swatch_row.get_children():
-            self.swatch_row.remove(child)
+        for state, (label, attr) in zip(self._swatch_states, _SWATCH_SPECS):
+            color_hex = str(getattr(pal, attr, "#000000"))
+            state["hex"] = color_hex
+            if state["name_lbl"] is not None:
+                state["name_lbl"].set_text(label)
+            if state["hex_lbl"] is not None:
+                state["hex_lbl"].set_text(color_hex)
+            state["area"].queue_draw()
 
-        tokens = [
-            ("Accent", pal.accent),
-            ("Secondary", pal.secondary),
-            ("Bg", pal.background),
-            ("Panel", pal.panel_bg),
-            ("Fg", pal.foreground),
-            ("Folder", pal.folder_body),
-            ("Red", pal.red),
-            ("Green", pal.green),
-            ("Yellow", pal.yellow),
-            ("Blue", pal.blue),
-            ("Magenta", pal.magenta),
-            ("Cyan", pal.cyan),
-        ]
-        for label, color_hex in tokens:
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            da = Gtk.DrawingArea()
-            da.set_size_request(54, 24)
-            da.connect("draw", self._draw_swatch, color_hex)
-            lbl = Gtk.Label(label=f"{label}\n{color_hex}")
-            lbl.set_justify(Gtk.Justification.CENTER)
-            box.pack_start(da, False, False, 0)
-            box.pack_start(lbl, False, False, 0)
-            self.swatch_row.add(box)
+        if not self.override_check.get_active() and isinstance(pal.accent, str):
+            self._set_accent_button_hex(pal.accent)
 
-        self.swatch_row.show_all()
-        aa = "AAA" if pal.fg_bg_contrast >= 7.0 else "AA"
-        self.contrast_label.set_text(
-            f"Mode: {pal.mode.upper()} | fg/bg: {pal.fg_bg_contrast:.2f}:1 ({aa}) | "
-            f"on-accent/accent: {pal.on_accent_contrast:.2f}:1"
-        )
+        body_grade = _contrast_grade(pal.fg_bg_contrast)
+        accent_grade = _contrast_grade(pal.on_accent_contrast)
+        self.mode_badge.set_text(pal.mode.upper())
+        self.body_badge.set_text(f"Body {pal.fg_bg_contrast:.1f}:1 {body_grade}")
+        self.accent_badge.set_text(f"Accent {pal.on_accent_contrast:.1f}:1 {accent_grade}")
 
-        # Live-theme the Pigmint studio window itself!
-        screen = Gdk.Screen.get_default()
-        if screen is not None:
-            if self._css_provider is not None:
-                Gtk.StyleContext.remove_provider_for_screen(screen, self._css_provider)
-            self._css_provider = _create_swatch_css_provider(pal)
-            Gtk.StyleContext.add_provider_for_screen(
-                screen, self._css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-            )
+        # Live-theme the Pigmint studio window itself (scoped classes only).
+        # Reuse one CSS provider and update it in place.
+        try:
+            if self._css_provider is None:
+                provider = _create_swatch_css_provider(pal)
+                self._css_provider = provider
+                screen = self.window.get_screen()
+                if screen is not None:
+                    Gtk.StyleContext.add_provider_for_screen(
+                        screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                    )
+            else:
+                self._css_provider.load_from_data(_build_swatch_css(pal).encode("utf-8"))
+        except Exception:
+            pass
+        try:
+            self.preview_area.queue_draw()
+        except Exception:
+            pass
 
-    @staticmethod
-    def _draw_swatch(_widget: "Gtk.Widget", cr: object, hex_color: str) -> bool:
-        from pigmint.oklab import hex_to_rgb
-
-        r, g, b = hex_to_rgb(hex_color)
-        cr.set_source_rgb(r / 255.0, g / 255.0, b / 255.0)  # type: ignore[attr-defined]
-        cr.rectangle(0, 0, 54, 24)  # type: ignore[attr-defined]
+    def _draw_swatch(self, widget: "Gtk.DrawingArea", cr: object, index: int) -> bool:
+        hex_color = "#000000"
+        if 0 <= index < len(self._swatch_states):
+            hex_color = str(self._swatch_states[index].get("hex", "#000000"))
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        if width <= 1:
+            width = 54
+        if height <= 1:
+            height = 20
+        r, g, b = _hex_to_rgb_float(hex_color)
+        cr.save()  # type: ignore[attr-defined]
+        _rounded_rect_path(cr, 0.0, 0.0, float(width), float(height), 5.0)  # type: ignore[arg-type]
+        cr.set_source_rgb(r, g, b)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
+        _rounded_rect_path(  # type: ignore[arg-type]
+            cr, 0.5, 0.5, max(0.0, width - 1.0), max(0.0, height - 1.0), 4.5
+        )
+        cr.set_source_rgba(0.5, 0.5, 0.5, 0.35)  # type: ignore[attr-defined]
+        cr.set_line_width(1.0)  # type: ignore[attr-defined]
+        cr.stroke()  # type: ignore[attr-defined]
+        cr.restore()  # type: ignore[attr-defined]
         return False
+
+    def _on_swatch_clicked(self, _btn: "Gtk.Button", index: int) -> None:
+        try:
+            if not (0 <= index < len(self._swatch_states)):
+                return
+            color_hex = str(self._swatch_states[index].get("hex", "#000000"))
+            clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            clipboard.set_text(color_hex, -1)
+            try:
+                clipboard.store()
+            except Exception:
+                pass
+            self._set_status(f"Copied {color_hex}")
+        except Exception as exc:
+            self._set_status(f"Copy failed: {exc}")
+
+    def _on_tint_changed(self, scale: "Gtk.Scale") -> None:
+        try:
+            value = float(scale.get_value())
+            self.tint_readout.set_text(f"{int(round(value * 100))}%")
+        except Exception:
+            pass
+        self._schedule_recompute()
+
+    def _on_sat_changed(self, scale: "Gtk.Scale") -> None:
+        try:
+            value = float(scale.get_value())
+            self.sat_readout.set_text(f"{value:.2f}×")
+        except Exception:
+            pass
+        self._schedule_recompute()
 
     def _on_choose_wallpaper(self, _btn: "Gtk.Button") -> None:
         dialog = Gtk.FileChooserDialog(
@@ -413,24 +1298,57 @@ class PigmintWindow:
         for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.PNG", "*.JPG", "*.JPEG"):
             filt.add_pattern(pat)
         dialog.add_filter(filt)
-        if dialog.run() == Gtk.ResponseType.OK:
-            chosen = Path(dialog.get_filename())
-            self._load_wallpaper_preview(chosen)
-            self._recompute_palette()
-        dialog.destroy()
+        try:
+            response = dialog.run()
+            chosen = Path(dialog.get_filename()) if response == Gtk.ResponseType.OK else None
+        finally:
+            dialog.destroy()
+        if chosen is not None:
+            if self._add_gallery_tile(chosen):
+                threading.Thread(
+                    target=self._load_gallery_thumbnails,
+                    args=([chosen],),
+                    daemon=True,
+                ).start()
+            self._select_wallpaper(chosen)
+
+    def _on_gallery_tile_clicked(
+        self, _widget: "Gtk.EventBox", event: object, wp: Path
+    ) -> bool:
+        try:
+            if (
+                getattr(event, "type", None) == Gdk.EventType.BUTTON_PRESS
+                and getattr(event, "button", 0) == 1
+            ):
+                self._select_wallpaper(wp)
+                return True
+        except Exception:
+            return False
+        return False
 
     def _on_gallery_selected(self, _flow: "Gtk.FlowBox", child: "Gtk.FlowBoxChild") -> None:
         inner = child.get_child()
         wp = getattr(inner, "_pigmint_path", None)
         if isinstance(wp, Path):
-            self._load_wallpaper_preview(wp)
-            self._recompute_palette()
+            self._select_wallpaper(wp)
 
     def _on_param_changed(self, _widget: object, *_args: object) -> None:
-        self._recompute_palette()
+        self._schedule_recompute()
+
+    def _failed_target_details(self, report: object) -> Tuple[List[str], str]:
+        names: List[str] = []
+        details: List[str] = []
+        for result in getattr(report, "results", None) or []:
+            if getattr(result, "status", "") == "failed":
+                name = str(getattr(result, "name", "unknown"))
+                message = str(getattr(result, "message", "") or "failed")
+                names.append(name)
+                details.append(f"{name}: {message}")
+        return names, "\n".join(details)
 
     def _on_apply_clicked(self, _btn: "Gtk.Button") -> None:
         if self.current_wallpaper is None:
+            self._set_status("Select a wallpaper first")
             return
         for key, cb in self.target_checks.items():
             self.config.targets[key] = cb.get_active()
@@ -438,74 +1356,260 @@ class PigmintWindow:
         self.config.extract_mode = self.extract_combo.get_active_text() or "auto"
         self.config.surface_tint = float(self.tint_scale.get_value())
         self.config.saturation = float(self.sat_scale.get_value())
-        self.config.save(self.paths.config_file)
+        config_error: Optional[str] = None
+        try:
+            self.config.save(self.paths.config_file)
+        except Exception as exc:
+            config_error = str(exc)
 
-        self.apply_btn.set_sensitive(False)
-        self.status_label.set_text("Applying theme across Linux Mint...")
+        self._set_busy(True)
+        if config_error:
+            self._set_status(
+                "Applying theme across Linux Mint...",
+                f"Config save failed: {config_error}",
+            )
+        else:
+            self._set_status("Applying theme across Linux Mint...")
         wp = self.current_wallpaper
         acc_ov = self._selected_accent_override()
+        mode = self.config.mode
+        extract_mode = self.config.extract_mode
+        surface_tint = self.config.surface_tint
+        saturation = self.config.saturation
 
         def _worker() -> None:
             try:
                 report = self.engine.apply(
                     wallpaper=wp,
-                    mode=self.config.mode,
-                    extract_mode=self.config.extract_mode,
-                    surface_tint=self.config.surface_tint,
-                    saturation=self.config.saturation,
+                    mode=mode,
+                    extract_mode=extract_mode,
+                    surface_tint=surface_tint,
+                    saturation=saturation,
                     accent_override=acc_ov,
                 )
             except Exception as exc:
-                GLib.idle_add(self._on_apply_error, str(exc))
+                GLib.idle_add(self._on_apply_error, str(exc), config_error)
                 return
-            GLib.idle_add(self._on_apply_done, report)
+            GLib.idle_add(self._on_apply_done, report, config_error)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_apply_done(self, report: object) -> bool:
-        self.apply_btn.set_sensitive(True)
-        self.status_label.set_text(
-            f"Applied {report.theme_name} ({report.palette.accent})"  # type: ignore[attr-defined]
-        )
+    def _on_apply_done(
+        self, report: object, config_error: Optional[str] = None
+    ) -> bool:
+        try:
+            self._set_busy(False)
+            theme_name = getattr(report, "theme_name", "theme")
+            pal = getattr(report, "palette", None)
+            accent = getattr(pal, "accent", "") if pal is not None else ""
+            failed_names, failed_detail = self._failed_target_details(report)
+            if bool(getattr(report, "ok", True)) and not failed_names:
+                message = f"Applied {theme_name}"
+                if accent:
+                    message += f" ({accent})"
+                tooltip: Optional[str] = None
+                if config_error:
+                    message += " · config not saved"
+                    tooltip = f"Config save failed: {config_error}"
+                self._set_status(message, tooltip)
+            else:
+                names = ", ".join(failed_names) if failed_names else "unknown target"
+                tooltip = failed_detail or "One or more targets failed"
+                if config_error:
+                    tooltip += f"\nConfig save failed: {config_error}"
+                self._set_status(f"Apply failed: {names}", tooltip)
+            self._update_undo_sensitivity()
+        except Exception as exc:
+            try:
+                self._set_busy(False)
+                self._set_status(f"Apply finished with UI error: {exc}")
+            except Exception:
+                pass
         return False
 
-    def _on_apply_error(self, message: str) -> bool:
-        self.apply_btn.set_sensitive(True)
-        self.status_label.set_text(f"Apply failed: {message}")
+    def _on_apply_error(
+        self, message: str, config_error: Optional[str] = None
+    ) -> bool:
+        try:
+            self._set_busy(False)
+            tooltip = message
+            if config_error:
+                tooltip = f"{message}\nConfig save failed: {config_error}"
+            self._set_status(f"Apply failed: {message}", tooltip)
+            self._update_undo_sensitivity()
+        except Exception as exc:
+            try:
+                self._set_busy(False)
+                self._set_status(f"Apply failed: {message} ({exc})")
+            except Exception:
+                pass
+        return False
+
+    def _on_undo_clicked(self, _btn: "Gtk.Button") -> None:
+        self._set_busy(True)
+        self._set_status("Reverting to previous theme...")
+
+        def _worker() -> None:
+            try:
+                report = self.engine.undo()
+            except Exception as exc:
+                GLib.idle_add(self._on_undo_error, str(exc))
+                return
+            GLib.idle_add(self._on_undo_done, report)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_undo_done(self, report: object) -> bool:
+        try:
+            self._set_busy(False)
+            if report is None:
+                self._set_status("Nothing to undo")
+            else:
+                pal = getattr(report, "palette", None)
+                accent = getattr(pal, "accent", "") if pal is not None else ""
+                theme_name = getattr(report, "theme_name", "previous theme")
+                failed_names, failed_detail = self._failed_target_details(report)
+                if bool(getattr(report, "ok", True)) and not failed_names:
+                    message = f"Undid to {theme_name}"
+                    if accent:
+                        message += f" ({accent})"
+                    self._set_status(message)
+                else:
+                    names = ", ".join(failed_names) if failed_names else "unknown target"
+                    self._set_status(
+                        f"Undo failed: {names}",
+                        failed_detail or "One or more targets failed",
+                    )
+            self._update_undo_sensitivity()
+        except Exception as exc:
+            try:
+                self._set_busy(False)
+                self._set_status(f"Undo finished with UI error: {exc}")
+            except Exception:
+                pass
+        return False
+
+    def _on_undo_error(self, message: str) -> bool:
+        try:
+            self._set_busy(False)
+            self._set_status(f"Undo failed: {message}")
+            self._update_undo_sensitivity()
+        except Exception as exc:
+            try:
+                self._set_busy(False)
+                self._set_status(f"Undo failed: {message} ({exc})")
+            except Exception:
+                pass
         return False
 
     def _on_reset_clicked(self, _btn: "Gtk.Button") -> None:
-        self.status_label.set_text("Restoring Mint defaults...")
+        dialog = Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text="Restore original Linux Mint defaults and remove Pigmint themes?",
+        )
         try:
-            res = self.engine.reset()
-            self.status_label.set_text(f"Reset complete ({len(res['restored_keys'])} settings restored)")
+            response = dialog.run()
+        finally:
+            dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+
+        self._set_busy(True)
+        self._set_status("Restoring Mint defaults...")
+
+        def _worker() -> None:
+            try:
+                res = self.engine.reset()
+            except Exception as exc:
+                GLib.idle_add(self._on_reset_error, str(exc))
+                return
+            GLib.idle_add(self._on_reset_done, res)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_reset_done(self, res: object) -> bool:
+        try:
+            self._set_busy(False)
+            data = res if isinstance(res, dict) else {}
+            restored = data.get("restored_keys") or []
+            failures = data.get("restore_failures") or []
+            if failures:
+                detail = "Could not restore:\n" + "\n".join(str(f) for f in failures)
+                self._set_status(
+                    f"Reset completed with {len(failures)} restore failure(s)",
+                    detail,
+                )
+            else:
+                self._set_status(
+                    f"Reset complete ({len(restored)} settings restored)"
+                )
+            self._update_undo_sensitivity()
         except Exception as exc:
-            self.status_label.set_text(f"Reset failed: {exc}")
+            try:
+                self._set_busy(False)
+                self._set_status(f"Reset finished with UI error: {exc}")
+            except Exception:
+                pass
+        return False
+
+    def _on_reset_error(self, message: str) -> bool:
+        try:
+            self._set_busy(False)
+            self._set_status(f"Reset failed: {message}")
+            self._update_undo_sensitivity()
+        except Exception:
+            pass
+        return False
 
     def _on_watch_toggled(self, switch: "Gtk.Switch", _pspec: object) -> None:
+        if self._watch_guard:
+            return
         if switch.get_active():
-            if is_watcher_running(self.paths):
-                self.status_label.set_text("Auto-watch already running")
-                return
-            if self._watch_proc is None or self._watch_proc.poll() is not None:
-                self._watch_proc = subprocess.Popen(
-                    [sys.executable, "-m", "pigmint", "watch"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                self.status_label.set_text("Auto-watch active")
-        else:
             if self._watch_proc is not None and self._watch_proc.poll() is None:
+                return
+            if is_watcher_running(self.paths):
+                self._set_status("Auto-watch already running")
+                return
+            self._watch_proc = subprocess.Popen(
+                [sys.executable, "-m", "pigmint", "watch"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._set_status("Auto-watch active")
+        else:
+            own_running = (
+                self._watch_proc is not None and self._watch_proc.poll() is None
+            )
+            if own_running:
                 self._watch_proc.terminate()
                 self._watch_proc = None
-                self.status_label.set_text("Auto-watch stopped")
+                self._set_status("Auto-watch stopped")
             elif is_watcher_running(self.paths):
-                self.status_label.set_text("Background watcher is managed by systemd/autostart")
+                self._watch_guard = True
+                try:
+                    switch.set_active(True)
+                finally:
+                    self._watch_guard = False
+                self._set_status("Auto-watch is managed by autostart/systemd")
+            else:
+                self._set_status("Auto-watch already off")
 
     def _on_destroy(self, _widget: object) -> None:
-        if self._watch_proc is not None and self._watch_proc.poll() is None:
-            self._watch_proc.terminate()
-        Gtk.main_quit()
+        self._destroyed = True
+        self._extract_gen += 1
+        self._cancel_recompute_timer()
+        try:
+            if self._watch_proc is not None and self._watch_proc.poll() is None:
+                self._watch_proc.terminate()
+        except Exception:
+            pass
+        try:
+            Gtk.main_quit()
+        except Exception:
+            pass
 
     def show(self) -> None:
         self.window.show_all()

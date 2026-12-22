@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "Pillow>=10.0",
+    "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
@@ -25,7 +26,7 @@ pigmint-gui = "pigmint.gui:main"
 include = ["pigmint*"]
 
 [tool.setuptools.package-data]
-pigmint = ["builtin_templates/*.tpl"]
+pigmint = ["builtin_templates/*.tpl", "assets/*.svg"]
 
 [tool.pytest.ini_options]
 markers = [

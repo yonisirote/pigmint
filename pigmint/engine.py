@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import threading
@@ -46,7 +47,11 @@ from pigmint.targets.browsers import (
 )
 from pigmint.targets.cinnamon_gtk import apply_cinnamon_gtk
 from pigmint.targets.icons import apply_icons
-from pigmint.targets.terminals import apply_terminals, cleanup_ghostty
+from pigmint.targets.terminals import (
+    apply_terminals,
+    cleanup_ghostty,
+    resolve_gnome_terminal_target_uuid,
+)
 from pigmint.targets.wallpaper import apply_wallpaper
 from pigmint.targets.xed import apply_xed, cleanup_xed
 from pigmint.templates import render_named_template
@@ -98,10 +103,32 @@ class ApplyReport:
     icon_theme_name: str
     results: List[TargetResult] = field(default_factory=list)
     dry_run: bool = False
+    skipped: bool = False
 
     @property
     def ok(self) -> bool:
         return all(r.status != "failed" for r in self.results)
+
+
+def _matches_recorded_signature(
+    sig: Tuple[str, int],
+    recorded_path: object,
+    recorded_mtime: object,
+) -> bool:
+    if not isinstance(recorded_path, str) or not recorded_path:
+        return False
+    try:
+        resolved_rec = str(Path(recorded_path).expanduser().resolve())
+    except OSError:
+        resolved_rec = recorded_path
+    if resolved_rec != sig[0]:
+        return False
+    if recorded_mtime is None:
+        return True
+    try:
+        return int(recorded_mtime) == sig[1]
+    except (TypeError, ValueError):
+        return True
 
 
 class _SynchronizedSettingsBackend:
@@ -221,19 +248,27 @@ class PigmintEngine:
         gsettings_snapshot: Dict[str, str] = {}
         for schema, key in _GSETTINGS_KEYS_TO_BACKUP:
             val = self.gsettings.get(schema, key)
-            if val is not None and not val.startswith("Pigmint"):
+            if val is not None and not val.strip().strip("'\"").lower().startswith("pigmint"):
                 gsettings_snapshot[f"{schema}::{key}"] = val
 
         gt_snapshot: Dict[str, object] = {}
         if self.gsettings.has_schema("org.gnome.Terminal.ProfilesList"):
             gt_list = self.gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/list")
+            if gt_list is None:
+                raw_list = self.gsettings.get("org.gnome.Terminal.ProfilesList", "list")
+                if raw_list and raw_list != "@as []":
+                    gt_list = raw_list
             gt_default = self.gsettings.dconf_read("/org/gnome/terminal/legacy/profiles:/default")
+            if gt_default is None:
+                raw_default = self.gsettings.get("org.gnome.Terminal.ProfilesList", "default")
+                if raw_default:
+                    gt_default = raw_default if raw_default.startswith("'") else f"'{raw_default}'"
             gt_snapshot["list"] = gt_list
             gt_snapshot["default"] = gt_default
-            default_uuid = (self.gsettings.get("org.gnome.Terminal.ProfilesList", "default") or "").strip("'")
-            if default_uuid:
-                base = f"/org/gnome/terminal/legacy/profiles:/:{default_uuid}/"
-                gt_snapshot["uuid"] = default_uuid
+            target_uuid = resolve_gnome_terminal_target_uuid(self.gsettings)
+            if target_uuid:
+                base = f"/org/gnome/terminal/legacy/profiles:/:{target_uuid}/"
+                gt_snapshot["uuid"] = target_uuid
                 gt_snapshot["keys"] = {k: self.gsettings.dconf_read(f"{base}{k}") for k in _GNOME_TERM_DCONF_KEYS}
 
         save_backup(
@@ -260,23 +295,40 @@ class PigmintEngine:
         skip_targets: Optional[Sequence[str]] = None,
         dry_run: bool = False,
         record_history: bool = True,
+        skip_if_state_matches_sig: Optional[Tuple[str, int]] = None,
     ) -> ApplyReport:
         """Extract palette from wallpaper and apply across all selected Linux Mint targets."""
-        palette = self.extract(
-            wallpaper=wallpaper,
-            mode=mode,
-            extract_mode=extract_mode,
-            surface_tint=surface_tint,
-            saturation=saturation,
-            accent_override=accent_override,
-        )
-
         with acquire_lock(self.paths):
+            palette = self.extract(
+                wallpaper=wallpaper,
+                mode=mode,
+                extract_mode=extract_mode,
+                surface_tint=surface_tint,
+                saturation=saturation,
+                accent_override=accent_override,
+            )
+
+            state = load_state(self.paths)
+            if skip_if_state_matches_sig is not None:
+                sig = skip_if_state_matches_sig
+                if _matches_recorded_signature(
+                    sig, state.get("wallpaper"), state.get("wallpaper_mtime_ns")
+                ) or _matches_recorded_signature(
+                    sig, state.get("reset_wallpaper"), state.get("reset_wallpaper_mtime_ns")
+                ):
+                    return ApplyReport(
+                        palette=palette,
+                        theme_name=str(state.get("active_theme_name") or ""),
+                        icon_theme_name=str(state.get("active_icon_theme_name") or ""),
+                        results=[],
+                        dry_run=dry_run,
+                        skipped=True,
+                    )
+
             if not dry_run:
                 self.paths.ensure_dirs()
                 self._capture_backup_if_needed()
 
-            state = load_state(self.paths)
             gen = next_generation(state)
             slot = str(gen)
             icon_slot = str(gen)
@@ -300,7 +352,12 @@ class PigmintEngine:
                     self.paths.current_dir / "colors.toml",
                     render_named_template("colors.toml.tpl", palette, self.paths.user_templates_dir),
                 )
-                atomic_write_text(self.paths.current_dir / "palette.json", palette.to_json())
+                palette_data = json.loads(palette.to_json())
+                palette_data["accent_override"] = accent_override
+                atomic_write_text(
+                    self.paths.current_dir / "palette.json",
+                    json.dumps(palette_data, indent=2) + "\n",
+                )
 
             only_set = set(only_targets) if only_targets else None
             skip_set = set(skip_targets) if skip_targets else set()
@@ -417,26 +474,34 @@ class PigmintEngine:
 
                 gt = backup.get("gnome_terminal")
                 if isinstance(gt, dict) and self.gsettings.has_schema("org.gnome.Terminal.ProfilesList"):
+                    def _dconf_write(path: str, value: str) -> None:
+                        if not self.gsettings.dconf_write(path, value):
+                            restore_failures.append(path)
+
+                    def _dconf_reset(path: str) -> None:
+                        if not self.gsettings.dconf_reset(path):
+                            restore_failures.append(path)
+
                     if gt.get("list") is None:
-                        self.gsettings.dconf_reset("/org/gnome/terminal/legacy/profiles:/list")
-                        self.gsettings.dconf_reset(
+                        _dconf_reset("/org/gnome/terminal/legacy/profiles:/list")
+                        _dconf_reset(
                             f"/org/gnome/terminal/legacy/profiles:/:{_DEFAULT_GT_FALLBACK_UUID}/"
                         )
                     else:
-                        self.gsettings.dconf_write("/org/gnome/terminal/legacy/profiles:/list", str(gt["list"]))
+                        _dconf_write("/org/gnome/terminal/legacy/profiles:/list", str(gt["list"]))
                     if gt.get("default") is None:
-                        self.gsettings.dconf_reset("/org/gnome/terminal/legacy/profiles:/default")
+                        _dconf_reset("/org/gnome/terminal/legacy/profiles:/default")
                     else:
-                        self.gsettings.dconf_write("/org/gnome/terminal/legacy/profiles:/default", str(gt["default"]))
+                        _dconf_write("/org/gnome/terminal/legacy/profiles:/default", str(gt["default"]))
                     uuid = gt.get("uuid")
                     keys_map = gt.get("keys")
                     if isinstance(uuid, str) and isinstance(keys_map, dict):
                         base = f"/org/gnome/terminal/legacy/profiles:/:{uuid}/"
                         for k, v in keys_map.items():
                             if v is None:
-                                self.gsettings.dconf_reset(f"{base}{k}")
+                                _dconf_reset(f"{base}{k}")
                             else:
-                                self.gsettings.dconf_write(f"{base}{k}", str(v))
+                                _dconf_write(f"{base}{k}", str(v))
             else:
                 # Without a backup, ONLY revert keys currently pointing at Pigmint themes so we
                 # never overwrite a user's Mint-L, Mint-Y-Aqua, or Light theme configuration.
@@ -452,6 +517,17 @@ class PigmintEngine:
                     current = self.gsettings.get(schema, key)
                     if current is not None and current.startswith(prefix):
                         if self.gsettings.set(schema, key, fallback_val):
+                            restored_keys.append(f"{schema}::{key}")
+                        else:
+                            restore_failures.append(f"{schema}::{key}")
+                if state.get("active_theme_name"):
+                    for schema, key in (
+                        ("org.x.apps.portal", "color-scheme"),
+                        ("org.gnome.desktop.interface", "color-scheme"),
+                    ):
+                        if not self.gsettings.has_schema(schema):
+                            continue
+                        if self.gsettings.set(schema, key, "default"):
                             restored_keys.append(f"{schema}::{key}")
                         else:
                             restore_failures.append(f"{schema}::{key}")
@@ -537,13 +613,25 @@ class PigmintEngine:
             raise RuntimeError("No active Pigmint theme to save. Run `pigmint apply <wallpaper>` first.")
         dest.mkdir(parents=True, exist_ok=True)
         for item in self.paths.current_dir.iterdir():
-            if item.is_file():
-                shutil.copy2(item, dest / item.name)
+            target = dest / item.name
+            if item.is_dir() and not item.is_symlink():
+                if target.exists() or target.is_symlink():
+                    if target.is_dir() and not target.is_symlink():
+                        shutil.rmtree(target)
+                    else:
+                        target.unlink()
+                shutil.copytree(item, target, symlinks=True)
+            elif item.is_file() or item.is_symlink():
+                shutil.copy2(item, target, follow_symlinks=False)
         return dest
 
     def load_theme(self, name: str) -> ApplyReport:
         """Re-apply a previously saved theme by reading its stored wallpaper & settings."""
+        if not name or "/" in name or "\\" in name or ".." in name:
+            raise ValueError(f"Invalid saved theme name: {name!r}")
         theme_dir = self.paths.saved_themes_dir / name
+        if theme_dir.resolve().parent != self.paths.saved_themes_dir.resolve():
+            raise ValueError(f"Invalid saved theme path: {name!r}")
         pal_file = theme_dir / "palette.json"
         toml_file = theme_dir / "colors.toml"
         if not toml_file.is_file():
@@ -551,20 +639,33 @@ class PigmintEngine:
         from pigmint.palette import Palette as _Pal
 
         pal = _Pal.from_colors_toml(toml_file.read_text(encoding="utf-8"))
+        meta: Dict[str, object] = {}
         if pal_file.is_file():
-            import json
-
-            meta = json.loads(pal_file.read_text(encoding="utf-8"))
-            wallpaper = meta.get("wallpaper") or pal.wallpaper
+            try:
+                loaded = json.loads(pal_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+            except (json.JSONDecodeError, OSError):
+                meta = {}
+        wallpaper = meta.get("wallpaper") or pal.wallpaper
+        surface_tint = meta.get("surface_tint")
+        if surface_tint is None:
+            surface_tint = pal.surface_tint
+        saturation = meta.get("saturation")
+        if saturation is None:
+            saturation = pal.saturation
+        if "accent_override" in meta:
+            raw_override = meta.get("accent_override")
+            accent_override = raw_override if isinstance(raw_override, str) and raw_override else None
         else:
-            wallpaper = pal.wallpaper
+            accent_override = pal.accent
         return self.apply(
-            wallpaper=wallpaper,
+            wallpaper=str(wallpaper),
             mode=pal.mode,
             extract_mode=pal.extract_mode,
-            surface_tint=pal.surface_tint,
-            saturation=pal.saturation,
-            accent_override=pal.accent,
+            surface_tint=float(surface_tint),
+            saturation=float(saturation),
+            accent_override=accent_override,
         )
 
     def list_saved_themes(self) -> List[str]:

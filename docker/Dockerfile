@@ -67,7 +67,9 @@ RUN mkdir -p /etc/chromium/policies/managed /etc/helium/policies/managed /etc/op
 COPY scripts/pigmint-browser-policy /usr/local/bin/pigmint-browser-policy
 COPY docker/entrypoint.sh /usr/local/bin/pigmint-container-entrypoint
 COPY data/pigmint.desktop /usr/share/applications/pigmint.desktop
-RUN printf '#!/usr/bin/env bash\nPYTHONPATH=/workspace exec python3 -m pigmint "$@"\n' > /usr/local/bin/pigmint \
+COPY favicon.svg /usr/share/icons/hicolor/scalable/apps/pigmint.svg
+RUN gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true \
+    && printf '#!/usr/bin/env bash\nPYTHONPATH=/workspace exec python3 -m pigmint "$@"\n' > /usr/local/bin/pigmint \
     && printf '#!/usr/bin/env bash\nPYTHONPATH=/workspace exec python3 -m pigmint gui "$@"\n' > /usr/local/bin/pigmint-gui \
     && chmod 0755 /usr/local/bin/pigmint /usr/local/bin/pigmint-gui /usr/local/bin/pigmint-browser-policy /usr/local/bin/pigmint-container-entrypoint
 

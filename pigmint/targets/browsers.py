@@ -29,6 +29,7 @@ _JS_END = "// <<< PIGMINT END <<<"
 _MANAGED_POLICY_DIRS = (
     Path("/etc/chromium/policies/managed"),
     Path("/etc/helium/policies/managed"),
+    Path("/etc/opt/helium/policies/managed"),
     Path("/etc/opt/chrome/policies/managed"),
     Path("/etc/brave/policies/managed"),
     Path("/etc/opt/edge/policies/managed"),
@@ -172,8 +173,6 @@ def _write_managed_policies(ctx: TargetContext, policy_json: str) -> List[str]:
     """Write Chromium/Helium/Chrome/Brave/Edge policy JSON if dir is writable or helper has passwordless sudo."""
     updated: List[str] = []
     existing_dirs = [d for d in _get_managed_policy_dirs() if d.is_dir() and not d.is_symlink()]
-    if not existing_dirs:
-        return updated
 
     all_writable = True
     for pdir in existing_dirs:
@@ -184,7 +183,7 @@ def _write_managed_policies(ctx: TargetContext, policy_json: str) -> List[str]:
         else:
             all_writable = False
 
-    if not all_writable:
+    if not existing_dirs or not all_writable:
         helper = Path("/usr/local/bin/pigmint-browser-policy")
         if helper.is_file() and shutil.which("sudo"):
             color_hex = ctx.palette.accent.lstrip("#").lower()
@@ -205,7 +204,11 @@ def _write_managed_policies(ctx: TargetContext, policy_json: str) -> List[str]:
                     check=False,
                 )
                 if res.returncode == 0:
-                    updated.extend(str(d / "pigmint-color.json") for d in existing_dirs)
+                    for pdir in _get_managed_policy_dirs():
+                        target = pdir / "pigmint-color.json"
+                        if pdir.is_dir() and not pdir.is_symlink() and target.is_file():
+                            if str(target) not in updated:
+                                updated.append(str(target))
     return updated
 
 
@@ -287,6 +290,107 @@ def _is_singleton_lock_alive(lock_file: Path) -> bool:
         return False
     except PermissionError:
         return True
+
+
+_FALLBACK_BROWSER_BINARIES = {
+    "Helium": ("helium", "helium-browser"),
+    "Chromium": ("chromium", "chromium-browser"),
+    "Chrome": ("google-chrome", "google-chrome-stable"),
+    "Brave": ("brave-browser", "brave"),
+}
+
+
+def _singleton_lock_pid(lock_file: Path) -> Optional[int]:
+    """Return the PID from a local Chromium SingletonLock symlink target, if valid."""
+    if not lock_file.is_symlink():
+        return None
+    try:
+        target = os.readlink(lock_file)
+    except OSError:
+        return None
+    if "-" not in target:
+        return None
+    host_part, pid_part = target.rsplit("-", 1)
+    if host_part != socket.gethostname() or not pid_part.isdigit():
+        return None
+    return int(pid_part)
+
+
+def _resolve_running_browser_cmd(label: str, data_root: Path, lock_file: Path) -> Optional[List[str]]:
+    """Resolve the exact executable for a running Chromium-family browser without spawning anything."""
+    pid = _singleton_lock_pid(lock_file)
+    if pid is None:
+        # Foreign/stale/unknown lock: never guess an executable and spawn a stray browser.
+        return None
+
+    if label == "Helium" and ".var" in data_root.parts and "net.imput.helium" in data_root.parts:
+        if shutil.which("flatpak"):
+            return ["flatpak", "run", "net.imput.helium"]
+        return None
+
+    # Helium AppImage: use the original AppImage path recorded in the process environment.
+    try:
+        env_raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        env_raw = b""
+    for entry in env_raw.split(b"\0"):
+        if entry.startswith(b"APPIMAGE="):
+            appimage = entry.split(b"=", 1)[1].decode("utf-8", errors="surrogateescape").strip()
+            if appimage and os.path.isfile(appimage) and os.access(appimage, os.X_OK):
+                return [appimage]
+            break
+
+    # Native binary: resolve /proc/<pid>/exe if it still exists and is executable.
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        exe = ""
+    if exe and not exe.endswith(" (deleted)"):
+        exe_path = Path(exe)
+        if exe_path.is_file() and os.access(exe_path, os.X_OK):
+            return [str(exe_path)]
+
+    for binary in _FALLBACK_BROWSER_BINARIES.get(label, ()):
+        found = shutil.which(binary)
+        if found:
+            return [found]
+    return None
+
+
+def _refresh_running_chromium_policies(paths: PigmintPaths) -> List[str]:
+    """Ask already-running Chromium-family browsers to reload managed policies live."""
+    refreshed: List[str] = []
+    seen_cmds: set[Tuple[str, ...]] = set()
+    for label, data_root in _chromium_data_roots(paths):
+        lock_file = data_root / "SingletonLock"
+        if not _is_singleton_lock_alive(lock_file):
+            continue
+        cmd = _resolve_running_browser_cmd(label, data_root, lock_file)
+        if not cmd:
+            continue
+        is_flatpak = cmd[0] == "flatpak"
+        full_cmd = [*cmd]
+        if not is_flatpak:
+            full_cmd.append(f"--user-data-dir={data_root}")
+        full_cmd.extend(["--refresh-platform-policy", "--no-startup-window"])
+        key = tuple(full_cmd)
+        if key in seen_cmds:
+            continue
+        seen_cmds.add(key)
+        try:
+            proc = subprocess.run(
+                full_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0:
+            refreshed.append(str(data_root))
+    return refreshed
 
 
 def _iter_chromium_pref_files(paths: PigmintPaths, skip_locked: bool = True) -> List[Tuple[str, Path]]:
@@ -388,15 +492,26 @@ def apply_chromium(ctx: TargetContext) -> TargetResult:
     policy_written = _write_managed_policies(ctx, policy_json)
     written.extend(policy_written)
 
+    refreshed: List[str] = []
+    if policy_written:
+        refreshed = _refresh_running_chromium_policies(ctx.paths)
+
     pref_written, pref_labels = _update_user_chromium_preferences(ctx)
     written.extend(pref_written)
 
     notes = ["unpacked theme ready"]
     if policy_written:
         notes.append(f"{len(policy_written)} managed policy")
+        if refreshed:
+            notes.append("live policy reload")
     if pref_written:
         label_str = "/".join(pref_labels)
         notes.append(f"{len(pref_written)} {label_str} Preferences")
+    if not policy_written and any(
+        label == "Helium" and _is_singleton_lock_alive(data_root / "SingletonLock")
+        for label, data_root in _chromium_data_roots(ctx.paths)
+    ):
+        notes.append("Helium running (run ./install.sh to enable live policy reload)")
 
     return TargetResult(
         name="chromium",
@@ -412,7 +527,10 @@ def cleanup_chromium(
 ) -> List[str]:
     """Restore Helium/Chromium Preferences, remove unpacked theme, and clear managed policies."""
     cleaned: List[str] = []
-    cleaned.extend(_clear_managed_policies())
+    policy_removed = _clear_managed_policies()
+    cleaned.extend(policy_removed)
+    if policy_removed:
+        _refresh_running_chromium_policies(paths)
 
     ext_dir = paths.data_dir / "chromium-theme"
     if ext_dir.is_dir() and not ext_dir.is_symlink():

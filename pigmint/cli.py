@@ -14,7 +14,16 @@ from pigmint.engine import PigmintEngine
 from pigmint.oklab import hex_to_rgb
 from pigmint.palette import EXTRACT_MODES, Palette
 from pigmint.state import PigmintPaths, load_state
+from pigmint.templates import render_named_template
 from pigmint.watcher import WallpaperWatcher
+
+
+def _validate_range(name: str, value: Optional[float], low: float, high: float) -> Optional[float]:
+    if value is None:
+        return None
+    if not (low <= value <= high):
+        raise ValueError(f"{name} must be between {low:g} and {high:g} (got {value:g})")
+    return value
 
 
 def _ansi_swatch(hex_color: str, label: str = "   ") -> str:
@@ -115,6 +124,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--extract", choices=EXTRACT_MODES, default="auto")
     p_exp.add_argument("--tint", type=float, default=0.45)
     p_exp.add_argument("--saturation", type=float, default=1.0)
+    p_exp.add_argument("--accent", default=None, help="Override accent hex color (e.g. #ff6633)")
 
     return parser
 
@@ -122,7 +132,14 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
+
+def _run(args: argparse.Namespace) -> int:
     paths = PigmintPaths.from_env()
     config = PigmintConfig.load(paths.config_file)
     engine = PigmintEngine(paths=paths, config=config)
@@ -144,12 +161,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "preview":
+        tint = _validate_range("--tint", args.tint, 0.0, 1.0)
+        saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
         pal = engine.extract(
             args.wallpaper,
             mode=args.mode,
             extract_mode=args.extract,
-            surface_tint=args.tint,
-            saturation=args.saturation,
+            surface_tint=tint,
+            saturation=saturation,
             accent_override=args.accent,
         )
         if args.json:
@@ -159,12 +178,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "apply":
+        tint = _validate_range("--tint", args.tint, 0.0, 1.0)
+        saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
         report = engine.apply(
             wallpaper=args.wallpaper,
             mode=args.mode,
             extract_mode=args.extract,
-            surface_tint=args.tint,
-            saturation=args.saturation,
+            surface_tint=tint,
+            saturation=saturation,
             accent_override=args.accent,
             set_wallpaper=not args.no_wallpaper,
             only_targets=args.only,
@@ -229,9 +250,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "undo":
+        if len(engine.get_history()) < 2:
+            print("Nothing to undo (need at least 2 history entries).", file=sys.stderr)
+            return 1
         report = engine.undo()
         if report is None:
-            print("Nothing to undo (need at least 2 history entries).", file=sys.stderr)
+            print("Cannot undo: the previous wallpaper file no longer exists.", file=sys.stderr)
             return 1
         print(f"Reverted to {report.palette.wallpaper} ({report.palette.accent})")
         return 0 if report.ok else 1
@@ -243,7 +267,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "load":
         report = engine.load_theme(args.name)
-        print(f"Loaded saved theme '{args.name}' ({report.theme_name})")
+        for r in report.results:
+            tag = {"applied": "OK", "skipped": "SKIP", "failed": "ERR"}[r.status]
+            print(f"  [{tag:<4}] {r.name:<13} {r.message}")
+        status = "ok" if report.ok else "completed with failures"
+        print(f"Loaded saved theme '{args.name}' ({report.theme_name}) - {status}")
         return 0 if report.ok else 1
 
     if args.command == "list":
@@ -272,16 +300,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "export":
+        tint = _validate_range("--tint", args.tint, 0.0, 1.0)
+        saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
         out_dir = Path(args.out).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         pal = engine.extract(
             args.wallpaper,
             mode=args.mode,
             extract_mode=args.extract,
-            surface_tint=args.tint,
-            saturation=args.saturation,
+            surface_tint=tint,
+            saturation=saturation,
+            accent_override=args.accent,
         )
-        (out_dir / "colors.toml").write_text(pal.to_colors_toml(), encoding="utf-8")
+        colors_text = render_named_template("colors.toml.tpl", pal, paths.user_templates_dir)
+        (out_dir / "colors.toml").write_text(colors_text, encoding="utf-8")
         (out_dir / "palette.json").write_text(pal.to_json(), encoding="utf-8")
         print(f"Exported colors.toml and palette.json to {out_dir}")
         return 0

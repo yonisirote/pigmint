@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -84,6 +85,10 @@ def _evaluate_expression(expr: str, palette_dict: Dict[str, object]) -> str:
     if len(parts) == 1:
         if head in palette_dict:
             return str(palette_dict[head])
+        if head.endswith("_toml"):
+            key = head[:-5]
+            if key in palette_dict:
+                return json.dumps(str(palette_dict[key]))
         if head.endswith("_strip"):
             key = head[:-6]
             return _format_variant(_resolve_color_arg(key, palette_dict), "strip")
@@ -94,13 +99,23 @@ def _evaluate_expression(expr: str, palette_dict: Dict[str, object]) -> str:
     raise KeyError(f"Unsupported template expression: {{{{ {expr} }}}}")
 
 
-def render_template_string(template_text: str, palette: Palette) -> str:
+def render_template_string(
+    template_text: str,
+    palette: Palette,
+    template_name: Optional[str] = None,
+) -> str:
     """Render a template string against a Palette."""
     pdata = palette.to_dict()
+    source_label = template_name or "<inline template>"
 
     def _replace(match: re.Match[str]) -> str:
         expr = match.group(1)
-        return _evaluate_expression(expr, pdata)
+        try:
+            return _evaluate_expression(expr, pdata)
+        except (KeyError, ValueError, TypeError, IndexError) as exc:
+            raise ValueError(
+                f"Failed to render {source_label} expression '{{{{ {expr} }}}}': {exc}"
+            ) from exc
 
     return _TOKEN_RE.sub(_replace, template_text)
 
@@ -128,7 +143,7 @@ def render_named_template(
 ) -> str:
     """Load and render a named template (with optional user override)."""
     raw = load_template_text(template_name, user_templates_dir=user_templates_dir)
-    return render_template_string(raw, palette)
+    return render_template_string(raw, palette, template_name=template_name)
 
 
 def discover_custom_templates(user_templates_dir: Path) -> List[CustomTemplate]:
@@ -145,7 +160,12 @@ def discover_custom_templates(user_templates_dir: Path) -> List[CustomTemplate]:
             match = _CUSTOM_OUTPUT_RE.match(line)
             if match:
                 raw_out = os.path.expandvars(match.group(1).strip())
+                if not raw_out:
+                    break
                 out_path = Path(raw_out).expanduser()
+                # Reject parent-directory traversal in user-supplied output directives.
+                if ".." in Path(raw_out).parts or ".." in out_path.parts:
+                    break
                 found.append(CustomTemplate(name=path.name, template_path=path, output_path=out_path))
                 break
     return found
@@ -161,4 +181,4 @@ def render_custom_template(template_path: Path, palette: Palette) -> str:
             stripped_once = True
             continue
         cleaned.append(line)
-    return render_template_string("".join(cleaned), palette)
+    return render_template_string("".join(cleaned), palette, template_name=template_path.name)
