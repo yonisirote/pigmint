@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -67,6 +68,34 @@ _TARGET_LABELS: Dict[str, str] = {
 
 
 _THEME_PLACEHOLDER = "Saved Themes…"
+_DEFAULT_ICON_BASES: Tuple[str, ...] = ("Mint-Y", "Mint-L", "Mint-X")
+
+
+def _get_icon_bases(home: Path) -> List[str]:
+    """Return available Linux Mint icon families, falling back gracefully."""
+    raw: Any = None
+    try:
+        from pigmint.targets import icons as icons_mod
+
+        discover_fn = getattr(icons_mod, "discover_icon_bases", None)
+        if callable(discover_fn):
+            raw = discover_fn(system_icons_dir=Path("/usr/share/icons"), home=home)
+    except Exception:
+        raw = None
+
+    bases: List[str] = []
+    seen: set[str] = {"auto"}
+    candidates = raw if isinstance(raw, (list, tuple)) and raw else _DEFAULT_ICON_BASES
+    for item in candidates:
+        name = str(item).strip()
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        bases.append(name)
+    return bases or list(_DEFAULT_ICON_BASES)
 
 
 def _supports_kwarg(fn: Any, name: str) -> bool:
@@ -179,6 +208,7 @@ def _build_swatch_css(palette: Palette) -> str:
         background-color: {palette.card_bg};
         color: {palette.foreground};
         border: 1px solid {palette.border};
+        padding: 2px 8px;
     }}
     .pigmint-window scale highlight {{
         background-image: none;
@@ -204,7 +234,7 @@ def _build_swatch_css(palette: Palette) -> str:
         background-color: {palette.card_bg};
         border: 1px solid {palette.border};
         border-radius: 10px;
-        padding: 8px;
+        padding: 6px 8px;
     }}
     .pigmint-section-title {{
         color: {palette.foreground};
@@ -487,6 +517,15 @@ class PigmintWindow:
         self.delete_theme_btn.set_sensitive(False)
         self.delete_theme_btn.connect("clicked", self._on_delete_theme_clicked)
         themes_bar.pack_start(self.delete_theme_btn, False, False, 0)
+
+        self.import_theme_btn = Gtk.Button(label="Import…")
+        self.import_theme_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.import_theme_btn.set_valign(Gtk.Align.CENTER)
+        self.import_theme_btn.set_tooltip_text(
+            "Import an Omarchy theme folder or colors.toml (Ctrl+I)"
+        )
+        self.import_theme_btn.connect("clicked", self._on_import_omarchy_clicked)
+        themes_bar.pack_start(self.import_theme_btn, False, False, 0)
         header.pack_end(themes_bar, False, False, 0)
 
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -562,7 +601,7 @@ class PigmintWindow:
         # ------------------------------------------------------------------
         # Fixed-layout right column: controls, live palette, targets, actions
         # ------------------------------------------------------------------
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         right.set_hexpand(True)
         content.pack_start(right, True, True, 0)
 
@@ -571,7 +610,7 @@ class PigmintWindow:
         controls_card.get_style_context().add_class("pigmint-card")
         right.pack_start(controls_card, False, False, 0)
 
-        grid = Gtk.Grid(column_spacing=10, row_spacing=6)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=4)
         grid.set_hexpand(True)
         controls_card.pack_start(grid, False, False, 0)
 
@@ -619,7 +658,7 @@ class PigmintWindow:
         self.tint_scale.set_draw_value(False)
         self.tint_scale.set_value(self.config.surface_tint)
         self.tint_scale.set_hexpand(True)
-        self.tint_scale.set_size_request(-1, 26)
+        self.tint_scale.set_size_request(-1, 22)
         self.tint_readout = Gtk.Label(label=f"{int(round(self.config.surface_tint * 100))}%")
         self.tint_readout.set_width_chars(5)
         self.tint_readout.set_xalign(1.0)
@@ -636,7 +675,7 @@ class PigmintWindow:
         self.sat_scale.set_draw_value(False)
         self.sat_scale.set_value(self.config.saturation)
         self.sat_scale.set_hexpand(True)
-        self.sat_scale.set_size_request(-1, 26)
+        self.sat_scale.set_size_request(-1, 22)
         self.sat_readout = Gtk.Label(label=f"{self.config.saturation:.2f}×")
         self.sat_readout.set_width_chars(5)
         self.sat_readout.set_xalign(1.0)
@@ -654,7 +693,7 @@ class PigmintWindow:
         self.hue_scale.set_draw_value(False)
         self.hue_scale.set_value(init_hue)
         self.hue_scale.set_hexpand(True)
-        self.hue_scale.set_size_request(-1, 26)
+        self.hue_scale.set_size_request(-1, 22)
         self.hue_readout = Gtk.Label(label=_format_hue_shift(init_hue))
         self.hue_readout.set_width_chars(5)
         self.hue_readout.set_xalign(1.0)
@@ -780,16 +819,41 @@ class PigmintWindow:
         palette_card.pack_start(contrast_row, False, False, 0)
 
         # Targets card: 3x3 homogeneous grid of native Mint-Y checkboxes
-        targets_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        targets_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         targets_card.get_style_context().add_class("pigmint-card")
         right.pack_start(targets_card, False, False, 0)
 
+        targets_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         targets_title = Gtk.Label(label="System Targets")
         targets_title.set_xalign(0.0)
+        targets_title.set_valign(Gtk.Align.CENTER)
         targets_title.get_style_context().add_class("pigmint-section-title")
-        targets_card.pack_start(targets_title, False, False, 0)
+        targets_header.pack_start(targets_title, False, False, 0)
 
-        targets_grid = Gtk.Grid(column_spacing=8, row_spacing=4)
+        icon_base_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        icon_base_box.set_valign(Gtk.Align.CENTER)
+        icon_base_lbl = Gtk.Label(label="Icon Base:")
+        icon_base_lbl.get_style_context().add_class("pigmint-subtitle")
+        icon_base_lbl.set_valign(Gtk.Align.CENTER)
+        icon_base_box.pack_start(icon_base_lbl, False, False, 0)
+
+        self.icon_base_combo = Gtk.ComboBoxText()
+        self.icon_base_combo.set_size_request(120, -1)
+        self.icon_base_combo.set_valign(Gtk.Align.CENTER)
+        self.icon_base_combo.set_tooltip_text(
+            "Select which Linux Mint icon family Pigmint recolors"
+        )
+        self._icon_base_values: List[str] = ["auto"]
+        self.icon_base_combo.append_text("Auto")
+        for base in _get_icon_bases(self.paths.home):
+            self._icon_base_values.append(base)
+            self.icon_base_combo.append_text(base)
+        self._select_icon_base(getattr(self.config, "icon_base", "auto"))
+        icon_base_box.pack_start(self.icon_base_combo, False, False, 0)
+        targets_header.pack_end(icon_base_box, False, False, 0)
+        targets_card.pack_start(targets_header, False, False, 0)
+
+        targets_grid = Gtk.Grid(column_spacing=8, row_spacing=2)
         targets_grid.set_column_homogeneous(True)
         targets_grid.set_row_homogeneous(True)
         targets_grid.set_hexpand(True)
@@ -797,9 +861,12 @@ class PigmintWindow:
         for i, key in enumerate(DEFAULT_TARGETS.keys()):
             cb = Gtk.CheckButton(label=_TARGET_LABELS.get(key, key))
             cb.set_active(self.config.targets.get(key, True))
+            if key == "icons":
+                cb.connect("toggled", self._on_icons_target_toggled)
             self.target_checks[key] = cb
             targets_grid.attach(cb, i % 3, i // 3, 1, 1)
         targets_card.pack_start(targets_grid, False, False, 0)
+        self._update_icon_base_sensitivity()
 
         # Bottom bar: fixed height, watch switch + status + actions
         bottom_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -918,6 +985,7 @@ class PigmintWindow:
                 self.theme_combo,
                 self.save_theme_btn,
                 self.delete_theme_btn,
+                self.import_theme_btn,
                 self.rb_auto,
                 self.rb_dark,
                 self.rb_light,
@@ -927,6 +995,7 @@ class PigmintWindow:
                 self.hue_scale,
                 self.override_check,
                 self.accent_btn,
+                self.icon_base_combo,
                 self.gallery_flow,
             ]
             controls.extend(self.target_checks.values())
@@ -940,6 +1009,7 @@ class PigmintWindow:
                 self.spinner.start()
             else:
                 self.accent_btn.set_sensitive(self.override_check.get_active())
+                self._update_icon_base_sensitivity()
                 self.delete_theme_btn.set_sensitive(
                     self._selected_saved_theme() is not None
                 )
@@ -948,6 +1018,46 @@ class PigmintWindow:
                 self.spinner.hide()
         except Exception:
             pass
+
+    def _selected_icon_base(self) -> str:
+        try:
+            active = int(self.icon_base_combo.get_active())
+            if 0 <= active < len(self._icon_base_values):
+                return self._icon_base_values[active]
+            text = (self.icon_base_combo.get_active_text() or "").strip()
+            if not text or text.lower() == "auto":
+                return "auto"
+            return text
+        except Exception:
+            return "auto"
+
+    def _select_icon_base(self, raw: Any) -> None:
+        val = str(raw or "auto").strip() or "auto"
+        target_key = val.lower()
+        for idx, item in enumerate(self._icon_base_values):
+            if item.lower() == target_key:
+                try:
+                    self.icon_base_combo.set_active(idx)
+                except Exception:
+                    pass
+                return
+        self._icon_base_values.append(val)
+        try:
+            self.icon_base_combo.append_text(val)
+            self.icon_base_combo.set_active(len(self._icon_base_values) - 1)
+        except Exception:
+            pass
+
+    def _update_icon_base_sensitivity(self) -> None:
+        try:
+            icons_cb = self.target_checks.get("icons")
+            icons_enabled = icons_cb.get_active() if icons_cb is not None else True
+            self.icon_base_combo.set_sensitive(not self._busy and bool(icons_enabled))
+        except Exception:
+            pass
+
+    def _on_icons_target_toggled(self, _widget: object) -> None:
+        self._update_icon_base_sensitivity()
 
     def _selected_mode(self) -> str:
         if self.rb_dark.get_active():
@@ -1021,6 +1131,10 @@ class PigmintWindow:
             if keyval == Gdk.KEY_s:
                 if not self._busy:
                     self._on_save_theme_clicked(self.save_theme_btn)
+                return True
+            if keyval == Gdk.KEY_i:
+                if not self._busy:
+                    self._on_import_omarchy_clicked(self.import_theme_btn)
                 return True
         except Exception:
             return False
@@ -1261,7 +1375,7 @@ class PigmintWindow:
                 pass
             self._recompute_timer_id = None
 
-    def _schedule_recompute(self, delay_ms: int = 120) -> None:
+    def _schedule_recompute(self, delay_ms: int = 35) -> None:
         if self._destroyed:
             return
         self._cancel_recompute_timer()
@@ -1620,6 +1734,8 @@ class PigmintWindow:
             for key, cb in self.target_checks.items():
                 if key in targets:
                     cb.set_active(bool(targets[key]))
+            self._select_icon_base(getattr(self.config, "icon_base", "auto"))
+            self._update_icon_base_sensitivity()
         finally:
             self._param_guard = False
 
@@ -1761,6 +1877,89 @@ class PigmintWindow:
         except Exception as exc:
             self._set_status(f"Delete failed: {exc}", str(exc))
 
+    def _on_import_omarchy_clicked(self, _btn: "Gtk.Button") -> None:
+        if self._busy:
+            return
+        import_fn = getattr(self.engine, "import_omarchy", None)
+        if not callable(import_fn):
+            self._set_status("Omarchy import not supported")
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Import Omarchy Theme (colors.toml)",
+            parent=self.window,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
+        )
+        toml_filter = Gtk.FileFilter()
+        toml_filter.set_name("Omarchy theme (colors.toml, *.toml)")
+        toml_filter.add_pattern("colors.toml")
+        toml_filter.add_pattern("*.toml")
+        toml_filter.add_pattern("*.TOML")
+        dialog.add_filter(toml_filter)
+        all_filter = Gtk.FileFilter()
+        all_filter.set_name("All files")
+        all_filter.add_pattern("*")
+        dialog.add_filter(all_filter)
+        try:
+            response = dialog.run()
+            filename = dialog.get_filename() if response == Gtk.ResponseType.OK else None
+            chosen = Path(filename) if filename else None
+        finally:
+            dialog.destroy()
+        if chosen is None:
+            return
+
+        self._set_busy(True)
+        self._set_status(f"Importing Omarchy theme '{chosen.name}'…")
+
+        def _worker() -> None:
+            started = time.perf_counter()
+            try:
+                report = import_fn(chosen)
+            except Exception as exc:
+                GLib.idle_add(self._on_import_omarchy_error, str(exc))
+                return
+            elapsed_sec = time.perf_counter() - started
+            GLib.idle_add(self._on_import_omarchy_done, report, elapsed_sec)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_import_omarchy_done(
+        self, report: object, elapsed_sec: float = 0.0
+    ) -> bool:
+        try:
+            self._set_busy(False)
+            self._sync_controls_from_state(report)
+            failed_names, failed_detail = self._failed_target_details(report)
+            if bool(getattr(report, "ok", True)) and not failed_names:
+                self._set_status(f"Imported Omarchy theme in {elapsed_sec:.1f}s")
+            else:
+                names = ", ".join(failed_names) if failed_names else "unknown target"
+                self._set_status(
+                    f"Import failed: {names}",
+                    failed_detail or "One or more targets failed",
+                )
+            self._update_undo_sensitivity()
+        except Exception as exc:
+            try:
+                self._set_busy(False)
+                self._set_status(f"Imported theme with UI error: {exc}")
+            except Exception:
+                pass
+        return False
+
+    def _on_import_omarchy_error(self, message: str) -> bool:
+        try:
+            self._set_busy(False)
+            self._set_status(f"Import failed: {message}", message)
+            self._update_undo_sensitivity()
+        except Exception:
+            pass
+        return False
+
     def _on_choose_wallpaper(self, _btn: "Gtk.Button") -> None:
         dialog = Gtk.FileChooserDialog(
             title="Select Wallpaper Image",
@@ -1839,6 +2038,9 @@ class PigmintWindow:
         hue_shift = float(self.hue_scale.get_value())
         if hasattr(self.config, "hue_shift"):
             setattr(self.config, "hue_shift", hue_shift)
+        selected_base = self._selected_icon_base()
+        if hasattr(self.config, "icon_base"):
+            setattr(self.config, "icon_base", selected_base)
         config_error: Optional[str] = None
         try:
             self.config.save(self.paths.config_file)
@@ -1861,6 +2063,7 @@ class PigmintWindow:
         saturation = self.config.saturation
 
         def _worker() -> None:
+            started = time.perf_counter()
             try:
                 kwargs: Dict[str, Any] = {
                     "wallpaper": wp,
@@ -1872,16 +2075,22 @@ class PigmintWindow:
                 }
                 if _supports_kwarg(self.engine.apply, "hue_shift"):
                     kwargs["hue_shift"] = hue_shift
+                if _supports_kwarg(self.engine.apply, "icon_base"):
+                    kwargs["icon_base"] = selected_base
                 report = self.engine.apply(**kwargs)
             except Exception as exc:
                 GLib.idle_add(self._on_apply_error, str(exc), config_error)
                 return
-            GLib.idle_add(self._on_apply_done, report, config_error)
+            elapsed_sec = time.perf_counter() - started
+            GLib.idle_add(self._on_apply_done, report, elapsed_sec, config_error)
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_apply_done(
-        self, report: object, config_error: Optional[str] = None
+        self,
+        report: object,
+        elapsed_sec: Optional[float] = None,
+        config_error: Optional[str] = None,
     ) -> bool:
         try:
             self._set_busy(False)
@@ -1893,6 +2102,8 @@ class PigmintWindow:
                 message = f"Applied {theme_name}"
                 if accent:
                     message += f" ({accent})"
+                if elapsed_sec is not None:
+                    message += f" in {elapsed_sec:.1f}s"
                 tooltip: Optional[str] = None
                 if config_error:
                     message += " · config not saved"

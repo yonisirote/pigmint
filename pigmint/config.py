@@ -45,6 +45,7 @@ class PigmintConfig:
     """User configuration persisted in ~/.config/pigmint/config.toml."""
 
     mode: str = "auto"  # "auto" | "dark" | "light"
+    icon_base: str = "auto"  # "auto" | "Mint-Y" | "Mint-L" | "Mint-X" | installed theme
     extract_mode: str = "auto"
     surface_tint: float = 0.45
     saturation: float = 1.0
@@ -56,6 +57,8 @@ class PigmintConfig:
     def validate(self) -> "PigmintConfig":
         if self.mode not in ("auto", "dark", "light"):
             self.mode = "auto"
+        cleaned_icon_base = str(self.icon_base).strip() if self.icon_base is not None else ""
+        self.icon_base = cleaned_icon_base or "auto"
         if self.extract_mode not in EXTRACT_MODES:
             self.extract_mode = "auto"
         self.surface_tint = max(0.0, min(1.0, float(self.surface_tint)))
@@ -71,8 +74,10 @@ class PigmintConfig:
         return self
 
     def to_toml(self) -> str:
+        safe_icon_base = self.icon_base.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "").replace("\r", "")
         lines = [
             f'mode = "{self.mode}"',
+            f'icon_base = "{safe_icon_base}"',
             f'extract_mode = "{self.extract_mode}"',
             f"surface_tint = {self.surface_tint:.2f}",
             f"saturation = {self.saturation:.2f}",
@@ -106,8 +111,13 @@ class PigmintConfig:
                 for k, v in raw["targets"].items():
                     if k in targets:
                         targets[k] = _parse_bool(v, targets[k])
+            raw_icon_base = raw.get("icon_base")
+            if raw_icon_base is None and isinstance(raw.get("theme"), dict):
+                raw_icon_base = raw["theme"].get("icon_base")
+            icon_base = "auto" if raw_icon_base is None else str(raw_icon_base)
             return cls(
                 mode=str(raw.get("mode", "auto")),
+                icon_base=icon_base,
                 extract_mode=str(raw.get("extract_mode", "auto")),
                 surface_tint=float(raw.get("surface_tint", 0.45)),
                 saturation=float(raw.get("saturation", 1.0)),

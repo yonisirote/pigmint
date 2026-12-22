@@ -103,6 +103,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--saturation", type=float, default=None, help="Chroma scale 0.2..1.8")
     p_apply.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
     p_apply.add_argument("--accent", default=None, help="Override accent hex color (e.g. #ff6633)")
+    p_apply.add_argument(
+        "--icon-base",
+        default=None,
+        help="Base icon theme family: auto, Mint-Y, Mint-L, Mint-X, or installed theme name",
+    )
     p_apply.add_argument("--no-wallpaper", action="store_true", help="Do not modify desktop picture-uri")
     p_apply.add_argument("--only", nargs="+", choices=tuple(DEFAULT_TARGETS.keys()), help="Only run named targets")
     p_apply.add_argument("--skip", nargs="+", choices=tuple(DEFAULT_TARGETS.keys()), help="Skip named targets")
@@ -120,6 +125,11 @@ def _build_parser() -> argparse.ArgumentParser:
         p_cyc.add_argument("--tint", type=float, default=None, help="Surface tint strength 0.0..1.0")
         p_cyc.add_argument("--saturation", type=float, default=None, help="Chroma scale 0.2..1.8")
         p_cyc.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
+        p_cyc.add_argument(
+            "--icon-base",
+            default=None,
+            help="Base icon theme family: auto, Mint-Y, Mint-L, Mint-X, or installed theme name",
+        )
         p_cyc.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
         p_cyc.add_argument("--json", action="store_true", help="Print JSON summary")
 
@@ -247,6 +257,7 @@ def _run(args: argparse.Namespace) -> int:
             saturation=saturation,
             hue_shift=hue_shift,
             accent_override=args.accent,
+            icon_base=args.icon_base,
             set_wallpaper=not args.no_wallpaper,
             only_targets=args.only,
             skip_targets=args.skip,
@@ -265,6 +276,7 @@ def _run(args: argparse.Namespace) -> int:
             surface_tint=tint,
             saturation=saturation,
             hue_shift=hue_shift,
+            icon_base=args.icon_base,
             dry_run=args.dry_run,
         )
         return _print_apply_report(report, args.json)

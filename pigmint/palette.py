@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -262,12 +264,18 @@ class _WeightedSample:
     chroma: float
 
 
+_MAX_SAMPLES = 16384
+_CLUSTER_CACHE_MAX = 16
+_CLUSTER_CACHE_LOCK = threading.Lock()
+_CLUSTER_CACHE: "OrderedDict[Tuple[str, int, int], Tuple[float, List[Tuple[OKLab, float]]]]" = OrderedDict()
+
+
 def _image_pixels(img: Image.Image) -> list:
     """Return a flat list of pixel values across Pillow versions."""
     return list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
 
 
-def _sample_image(image_path: str | Path, max_dim: int = 256) -> Tuple[List[_WeightedSample], float]:
+def _sample_image(image_path: str | Path, max_dim: int = 160) -> Tuple[List[_WeightedSample], float]:
     """Load an image via Pillow, downsample, and convert pixels into weighted OKLab samples."""
     path = Path(image_path)
     if not path.is_file():
@@ -278,9 +286,23 @@ def _sample_image(image_path: str | Path, max_dim: int = 256) -> Tuple[List[_Wei
         if is_jpeg:
             # Let libjpeg decode directly at reduced scale instead of allocating a full 4K/8K RGB buffer.
             img.draft("RGB", (max_dim, max_dim))
-        img = ImageOps.exif_transpose(img)
+        orientation = 1
+        try:
+            exif = img.getexif()
+            if exif:
+                orientation = int(exif.get(0x0112, 1))
+        except Exception:
+            orientation = 1
+        if orientation != 1:
+            img = ImageOps.exif_transpose(img)
+        # Fast C integer box-decimation for large images before bilinear thumbnail.
+        w, h = img.size
+        if max(w, h) >= max_dim * 2 and img.mode not in ("P", "1"):
+            factor = max(1, min(w, h) // max_dim)
+            if factor >= 2:
+                img = img.reduce(factor)
         # Downscale in the original mode BEFORE converting to RGB to avoid huge memory/CPU spikes.
-        img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        img.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
 
         has_alpha = img.mode in ("RGBA", "LA", "PA") or (
             img.mode == "P" and "transparency" in img.info
@@ -300,6 +322,10 @@ def _sample_image(image_path: str | Path, max_dim: int = 256) -> Tuple[List[_Wei
     if not pixels:
         raise ValueError(f"Image has no pixels: {path}")
 
+    if len(pixels) > _MAX_SAMPLES:
+        stride = len(pixels) / _MAX_SAMPLES
+        pixels = [pixels[int(i * stride)] for i in range(_MAX_SAMPLES)]
+
     samples: List[_WeightedSample] = []
     lightness_sum = 0.0
     for rgb in pixels:
@@ -315,6 +341,35 @@ def _sample_image(image_path: str | Path, max_dim: int = 256) -> Tuple[List[_Wei
 
     mean_L = lightness_sum / len(pixels)
     return samples, mean_L
+
+
+def _extract_clusters_cached(abs_wallpaper: str) -> Tuple[float, List[Tuple[OKLab, float]]]:
+    """Return cached (mean_L, clusters) keyed by (resolved_path, st_mtime_ns, st_size)."""
+    path = Path(abs_wallpaper)
+    try:
+        st = path.stat()
+    except OSError as exc:
+        raise FileNotFoundError(f"Wallpaper image not found: {path}") from exc
+    if not path.is_file():
+        raise FileNotFoundError(f"Wallpaper image not found: {path}")
+
+    key = (abs_wallpaper, st.st_mtime_ns, st.st_size)
+    with _CLUSTER_CACHE_LOCK:
+        cached = _CLUSTER_CACHE.get(key)
+        if cached is not None:
+            _CLUSTER_CACHE.move_to_end(key)
+            return cached[0], list(cached[1])
+
+    samples, mean_L = _sample_image(abs_wallpaper)
+    clusters = _median_cut_oklab(samples, target_clusters=12)
+
+    with _CLUSTER_CACHE_LOCK:
+        _CLUSTER_CACHE[key] = (mean_L, list(clusters))
+        _CLUSTER_CACHE.move_to_end(key)
+        while len(_CLUSTER_CACHE) > _CLUSTER_CACHE_MAX:
+            _CLUSTER_CACHE.popitem(last=False)
+
+    return mean_L, list(clusters)
 
 
 def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 12) -> List[Tuple[OKLab, float]]:
@@ -1044,8 +1099,7 @@ def extract_palette(
 
     hs = max(-180.0, min(180.0, float(hue_shift)))
     abs_wallpaper = str(Path(image_path).expanduser().resolve())
-    samples, mean_L = _sample_image(abs_wallpaper)
-    clusters = _median_cut_oklab(samples, target_clusters=12)
+    mean_L, clusters = _extract_clusters_cached(abs_wallpaper)
 
     resolved_mode = mode
     if resolved_mode == "auto":

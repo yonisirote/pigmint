@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from PIL import Image
 
@@ -28,6 +32,130 @@ _CSS_COLOR_RE = re.compile(
 _GENERATED_THEME_RE = re.compile(r"^Pigmint-\d+$")
 
 _MINT_GREEN_BASE_L = 0.655
+_THEME_CACHE_VERSION = "v1"
+_MAX_CACHED_THEMES = 8
+_EXCLUDED_CACHE_FILES = frozenset({"index.theme"})
+
+
+def _cache_root(ctx: TargetContext) -> Path:
+    return getattr(ctx.paths, "cache_dir", None) or (ctx.paths.home / ".cache" / "pigmint")
+
+
+def _theme_cache_key(base_dir: Path, base_mtime_ns: int, palette: Palette) -> str:
+    payload = "\x00".join(
+        (
+            _THEME_CACHE_VERSION,
+            str(base_dir),
+            str(base_mtime_ns),
+            palette.mode,
+            palette.accent,
+            palette.background,
+            palette.foreground,
+            str(palette.surface_tint),
+            palette.panel_bg,
+            palette.sidebar_bg,
+            palette.header_bg,
+            palette.view_bg,
+            palette.card_bg,
+            palette.dialog_bg,
+            palette.border,
+            palette.accent_hover,
+            palette.accent_active,
+            palette.on_accent,
+            palette.dark_foreground,
+            palette.lighter_background,
+        )
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _materialize_tree(
+    src_root: Path,
+    dst_root: Path,
+    *,
+    exclude_names: frozenset[str] = frozenset(),
+    hardlink: bool = True,
+) -> None:
+    """Copy or hardlink a directory tree preserving symlinks."""
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for root, dirnames, filenames in os.walk(src_root, followlinks=False):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src_root)
+        out_dir = dst_root if rel_root == Path(".") else dst_root / rel_root
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for dname in dirnames:
+            src_d = root_path / dname
+            dst_d = out_dir / dname
+            if src_d.is_symlink():
+                os.symlink(os.readlink(src_d), dst_d)
+            else:
+                dst_d.mkdir(parents=True, exist_ok=True)
+        for fname in filenames:
+            if rel_root == Path(".") and fname in exclude_names:
+                continue
+            src_f = root_path / fname
+            dst_f = out_dir / fname
+            if src_f.is_symlink():
+                os.symlink(os.readlink(src_f), dst_f)
+            elif hardlink:
+                try:
+                    os.link(src_f, dst_f)
+                except OSError:
+                    shutil.copy2(src_f, dst_f)
+            else:
+                shutil.copy2(src_f, dst_f)
+
+
+def _evict_lru_cache(cache_dir: Path, max_entries: int, keep_name: Optional[str] = None) -> None:
+    entries: List[Tuple[int, str, Path]] = []
+    for entry in cache_dir.iterdir():
+        if entry.name.startswith(".") or not entry.is_dir() or entry.is_symlink():
+            continue
+        try:
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError:
+            continue
+        entries.append((mtime_ns, entry.name, entry))
+    if len(entries) <= max_entries:
+        return
+    entries.sort(key=lambda item: (item[0], item[1]))
+    excess = len(entries) - max_entries
+    for _mtime, name, path in entries:
+        if excess <= 0:
+            break
+        if keep_name is not None and name == keep_name:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        excess -= 1
+
+
+def _save_tree_to_cache(
+    src_dir: Path,
+    cache_dir: Path,
+    cache_key: str,
+    *,
+    exclude_names: frozenset[str],
+    max_entries: int,
+) -> None:
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        entry_dir = cache_dir / cache_key
+        if entry_dir.is_dir():
+            os.utime(entry_dir, None)
+        else:
+            tmp_dir = cache_dir / f".{cache_key}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+            try:
+                _materialize_tree(src_dir, tmp_dir, exclude_names=exclude_names, hardlink=True)
+                try:
+                    tmp_dir.replace(entry_dir)
+                except OSError:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+            except Exception:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise
+        _evict_lru_cache(cache_dir, max_entries=max_entries, keep_name=cache_key)
+    except OSError:
+        pass
 
 
 def _remap_rgb_token(
@@ -64,10 +192,21 @@ def _remap_rgb_token(
     return rgb
 
 
-def remap_css_colors(text: str, palette: Palette, cache: Dict[str, RGB]) -> str:
+def remap_css_colors(
+    text: str,
+    palette: Palette,
+    cache: Dict[str, RGB],
+    *,
+    acc_lch: Optional[Tuple[float, float, float]] = None,
+    bg_lch: Optional[Tuple[float, float, float]] = None,
+) -> str:
     """Remap hex and rgb()/rgba() tokens in CSS/XML/GTKRC text perceptually."""
-    acc_lch = rgb_to_oklch(hex_to_rgb(palette.accent))
-    bg_lch = rgb_to_oklch(hex_to_rgb(palette.background))
+    if "#" not in text and "rgb" not in text:
+        return text
+    if acc_lch is None:
+        acc_lch = rgb_to_oklch(hex_to_rgb(palette.accent))
+    if bg_lch is None:
+        bg_lch = rgb_to_oklch(hex_to_rgb(palette.background))
 
     def _replace(match: re.Match[str]) -> str:
         token = match.group(0)
@@ -107,48 +246,97 @@ def remap_css_colors(text: str, palette: Palette, cache: Dict[str, RGB]) -> str:
     return _CSS_COLOR_RE.sub(_replace, text)
 
 
-def remap_png_accent(src_path: Path, dst_path: Path, palette: Palette, cache: Dict[RGB, RGB]) -> None:
-    """Recolor green Mint-Y accent pixels in small GTK/widget PNG assets."""
-    acc_lch = rgb_to_oklch(hex_to_rgb(palette.accent))
-    bg_lch = rgb_to_oklch(hex_to_rgb(palette.background))
+def remap_png_accent(
+    src_path: Path,
+    dst_path: Path,
+    palette: Palette,
+    cache: Dict[RGB, RGB],
+    *,
+    acc_lch: Optional[Tuple[float, float, float]] = None,
+    bg_lch: Optional[Tuple[float, float, float]] = None,
+    lock: Optional[threading.Lock] = None,
+) -> None:
+    """Recolor green Mint-Y accent pixels in PNG assets using C-level quantization and exact alpha."""
+    if acc_lch is None:
+        acc_lch = rgb_to_oklch(hex_to_rgb(palette.accent))
+    if bg_lch is None:
+        bg_lch = rgb_to_oklch(hex_to_rgb(palette.background))
+    tint_neutrals = palette.surface_tint > 0.01
 
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
-        colors = rgba.getcolors(maxcolors=1024)
-        if colors is not None:
-            needs_remap = False
-            for _count, (r, g, b, a) in colors:
-                if a == 0:
-                    continue
-                _L, C, H = rgb_to_oklch((r, g, b))
-                if (112.0 <= H <= 172.0 and C >= 0.04) or (
-                    palette.surface_tint > 0.01 and C <= 0.028
-                ):
-                    needs_remap = True
-                    break
-            if not needs_remap:
-                if src_path != dst_path:
-                    shutil.copy2(src_path, dst_path)
-                return
-        pixels = list(rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata())
-        new_pixels = []
-        changed = False
-        for r, g, b, a in pixels:
-            if a == 0:
-                new_pixels.append((r, g, b, 0))
+        alpha = rgba.getchannel("A")
+        q = rgba.convert("RGB").quantize(
+            colors=256,
+            method=Image.Quantize.FASTOCTREE,
+            dither=Image.Dither.NONE,
+        )
+        pal = q.getpalette()
+        hist = q.histogram()
+
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        if not pal:
+            if src_path != dst_path:
+                shutil.copy2(src_path, dst_path)
+            return
+
+        num_entries = len(pal) // 3
+        hist_len = len(hist)
+        candidate_keys: List[RGB] = []
+        seen_keys: Set[RGB] = set()
+        for idx in range(num_entries):
+            if idx < hist_len and hist[idx] == 0:
+                continue
+            off = idx * 3
+            r, g, b = pal[off], pal[off + 1], pal[off + 2]
+            if not tint_neutrals and r == g == b:
                 continue
             key = (r, g, b)
-            mapped = cache.get(key)
-            if mapped is None:
-                mapped = _remap_rgb_token(key, 1.0, palette, acc_lch, bg_lch)
-                cache[key] = mapped
+            if key not in seen_keys:
+                seen_keys.add(key)
+                candidate_keys.append(key)
+
+        if lock is not None:
+            with lock:
+                resolved = {k: cache[k] for k in candidate_keys if k in cache}
+        else:
+            resolved = {k: cache[k] for k in candidate_keys if k in cache}
+
+        computed: Dict[RGB, RGB] = {}
+        for key in candidate_keys:
+            if key in resolved:
+                continue
+            mapped = _remap_rgb_token(key, 1.0, palette, acc_lch, bg_lch)
+            resolved[key] = mapped
+            computed[key] = mapped
+
+        if computed:
+            if lock is not None:
+                with lock:
+                    cache.update(computed)
+            else:
+                cache.update(computed)
+
+        new_pal = list(pal)
+        changed = False
+        for idx in range(num_entries):
+            if idx < hist_len and hist[idx] == 0:
+                continue
+            off = idx * 3
+            r, g, b = pal[off], pal[off + 1], pal[off + 2]
+            if not tint_neutrals and r == g == b:
+                continue
+            key = (r, g, b)
+            mapped = resolved[key]
             if mapped != key:
+                new_pal[off], new_pal[off + 1], new_pal[off + 2] = mapped
                 changed = True
-            new_pixels.append((mapped[0], mapped[1], mapped[2], a))
+
         if changed:
-            out = Image.new("RGBA", rgba.size)
-            out.putdata(new_pixels)
-            out.save(dst_path, format="PNG")
+            q.putpalette(new_pal)
+            out = q.convert("RGB")
+            out.putalpha(alpha)
+            out.save(dst_path, format="PNG", compress_level=1)
         elif src_path != dst_path:
             shutil.copy2(src_path, dst_path)
 
@@ -371,42 +559,126 @@ def _build_remapped_theme(ctx: TargetContext) -> Tuple[Path, List[str]]:
 
     try:
         if base_dir.is_dir():
-            shutil.copytree(base_dir, stage_dir, symlinks=True)
+            base_mtime_ns = base_dir.stat().st_mtime_ns
+            themes_cache_dir = _cache_root(ctx) / "themes"
+            cache_key = _theme_cache_key(base_dir, base_mtime_ns, palette)
+            cache_entry = themes_cache_dir / cache_key
 
-            # Remap text/CSS/XML/SVG/gtkrc files and append semantic overrides in the same pass
-            text_exts = {".css", ".xml", ".svg", ".rc"}
-            override_css: Dict[str, str] = {
-                "cinnamon/cinnamon.css": _cinnamon_override_css(palette),
-                "gtk-3.0/gtk.css": _gtk3_override_css(palette),
-                "gtk-4.0/gtk.css": _gtk4_override_css(palette),
-            }
-            if palette.mode == "dark":
-                override_css["gtk-3.0/gtk-dark.css"] = _gtk3_override_css(palette)
-                override_css["gtk-4.0/gtk-dark.css"] = _gtk4_override_css(palette)
-            for root, _, files in os.walk(stage_dir):
-                root_path = Path(root)
-                for fname in files:
-                    fpath = root_path / fname
-                    if fpath.is_symlink():
-                        continue
-                    rel_parts = fpath.relative_to(stage_dir).parts
-                    rel_posix = "/".join(rel_parts)
-                    if fpath.suffix.lower() in text_exts or fname in ("gtkrc", "themerc"):
-                        try:
-                            raw = fpath.read_text(encoding="utf-8")
-                        except UnicodeDecodeError:
+            cache_hit = False
+            if cache_entry.is_dir():
+                try:
+                    _materialize_tree(
+                        cache_entry,
+                        stage_dir,
+                        exclude_names=_EXCLUDED_CACHE_FILES,
+                        hardlink=True,
+                    )
+                    cache_hit = True
+                    try:
+                        os.utime(cache_entry, None)
+                        _evict_lru_cache(themes_cache_dir, _MAX_CACHED_THEMES, keep_name=cache_key)
+                    except OSError:
+                        pass
+                except OSError:
+                    if stage_dir.exists():
+                        shutil.rmtree(stage_dir, ignore_errors=True)
+                    cache_hit = False
+
+            if not cache_hit:
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                acc_lch = rgb_to_oklch(hex_to_rgb(palette.accent))
+                bg_lch = rgb_to_oklch(hex_to_rgb(palette.background))
+
+                # Single-pass walk directly from base_dir -> stage_dir (no copytree double-I/O)
+                text_exts = {".css", ".xml", ".svg", ".rc"}
+                override_css: Dict[str, str] = {
+                    "cinnamon/cinnamon.css": _cinnamon_override_css(palette),
+                    "gtk-3.0/gtk.css": _gtk3_override_css(palette),
+                    "gtk-4.0/gtk.css": _gtk4_override_css(palette),
+                }
+                if palette.mode == "dark":
+                    override_css["gtk-3.0/gtk-dark.css"] = _gtk3_override_css(palette)
+                    override_css["gtk-4.0/gtk-dark.css"] = _gtk4_override_css(palette)
+
+                png_tasks: List[Tuple[Path, Path]] = []
+                for root, dirnames, filenames in os.walk(base_dir, followlinks=False):
+                    root_path = Path(root)
+                    rel_root = root_path.relative_to(base_dir)
+                    out_dir = stage_dir if rel_root == Path(".") else stage_dir / rel_root
+                    out_dir.mkdir(parents=True, exist_ok=True)
+
+                    for dname in dirnames:
+                        src_d = root_path / dname
+                        dst_d = out_dir / dname
+                        if src_d.is_symlink():
+                            os.symlink(os.readlink(src_d), dst_d)
+                        else:
+                            dst_d.mkdir(parents=True, exist_ok=True)
+
+                    for fname in filenames:
+                        if rel_root == Path(".") and fname == "index.theme":
                             continue
-                        remapped = remap_css_colors(raw, palette, css_cache)
-                        override = override_css.get(rel_posix)
-                        if override is not None:
-                            remapped = remapped + "\n" + override
-                        if remapped != raw:
-                            fpath.write_text(remapped, encoding="utf-8")
-                    elif fpath.suffix.lower() == ".png" and "assets" in rel_parts:
+                        src_path = root_path / fname
+                        dst_path = out_dir / fname
+                        if src_path.is_symlink():
+                            os.symlink(os.readlink(src_path), dst_path)
+                            continue
+                        rel_path = src_path.relative_to(base_dir)
+                        rel_parts = rel_path.parts
+                        rel_posix = rel_path.as_posix()
+                        if src_path.suffix.lower() in text_exts or fname in ("gtkrc", "themerc"):
+                            try:
+                                raw = src_path.read_text(encoding="utf-8")
+                            except UnicodeDecodeError:
+                                shutil.copy2(src_path, dst_path)
+                                continue
+                            if "#" in raw or "rgb" in raw:
+                                remapped = remap_css_colors(
+                                    raw, palette, css_cache, acc_lch=acc_lch, bg_lch=bg_lch
+                                )
+                            else:
+                                remapped = raw
+                            override = override_css.get(rel_posix)
+                            if override is not None:
+                                remapped = remapped + "\n" + override
+                            if remapped != raw:
+                                dst_path.write_text(remapped, encoding="utf-8")
+                            else:
+                                shutil.copy2(src_path, dst_path)
+                        elif src_path.suffix.lower() == ".png" and "assets" in rel_parts:
+                            png_tasks.append((src_path, dst_path))
+                        else:
+                            shutil.copy2(src_path, dst_path)
+
+                if png_tasks:
+                    png_lock = threading.Lock()
+                    max_workers = min(8, max(2, os.cpu_count() or 4))
+
+                    def _process_png(task: Tuple[Path, Path]) -> None:
+                        src_p, dst_p = task
                         try:
-                            remap_png_accent(fpath, fpath, palette, png_cache)
+                            remap_png_accent(
+                                src_p,
+                                dst_p,
+                                palette,
+                                png_cache,
+                                acc_lch=acc_lch,
+                                bg_lch=bg_lch,
+                                lock=png_lock,
+                            )
                         except OSError:
                             pass
+
+                    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                        list(pool.map(_process_png, png_tasks))
+
+                _save_tree_to_cache(
+                    stage_dir,
+                    themes_cache_dir,
+                    cache_key,
+                    exclude_names=_EXCLUDED_CACHE_FILES,
+                    max_entries=_MAX_CACHED_THEMES,
+                )
         else:
             _create_fallback_theme(stage_dir, palette)
 

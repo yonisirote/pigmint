@@ -25,7 +25,8 @@ from pigmint.targets.browsers import (
     apply_firefox,
     cleanup_firefox,
 )
-from pigmint.targets.cinnamon_gtk import _gtk3_override_css, remap_css_colors
+from pigmint.targets.cinnamon_gtk import _gtk3_override_css, remap_css_colors, remap_png_accent
+from pigmint.targets.icons import _hue_in_band, _recolor_folder_png, _recolor_folder_svg, discover_icon_bases
 from pigmint.watcher import WallpaperWatcher, parse_picture_uri
 
 
@@ -1043,3 +1044,414 @@ def test_cycle_wallpaper_and_delete_theme(
     assert engine.delete_theme("temp-theme") is True
     assert engine.delete_theme("temp-theme") is False
     assert "temp-theme" not in engine.list_saved_themes()
+
+
+def test_quantized_png_recoloring_preserves_exact_alpha_and_shifts_green(
+    sample_wallpapers: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    pal = extract_palette(sample_wallpapers["sunset_cyber"], accent_override="#3d7bff")
+
+    src = tmp_path / "mint_widget.png"
+    img = Image.new("RGBA", (8, 4), (0, 0, 0, 0))
+    # Row 0: Mint-Y green with varying exact alpha values (0, 64, 128, 255)
+    img.putpixel((0, 0), (53, 168, 84, 0))
+    img.putpixel((1, 0), (53, 168, 84, 64))
+    img.putpixel((2, 0), (53, 168, 84, 128))
+    img.putpixel((3, 0), (53, 168, 84, 255))
+    # Row 1: Mint-Y folder green with varying exact alpha values
+    img.putpixel((0, 1), (110, 178, 92, 0))
+    img.putpixel((1, 1), (110, 178, 92, 95))
+    img.putpixel((2, 1), (110, 178, 92, 180))
+    img.putpixel((3, 1), (110, 178, 92, 255))
+    # Row 2: Semantic red & pure gray with semi-transparent alpha
+    img.putpixel((0, 2), (220, 40, 40, 173))
+    img.putpixel((1, 2), (120, 120, 120, 210))
+    img.save(src, format="PNG")
+
+    dst_theme = tmp_path / "theme_out.png"
+    remap_png_accent(src, dst_theme, pal, {})
+    with Image.open(dst_theme) as out_t:
+        out_t_rgba = out_t.convert("RGBA")
+        # Exact alpha preserved for every pixel
+        for y in range(4):
+            for x in range(8):
+                assert out_t_rgba.getpixel((x, y))[3] == img.getpixel((x, y))[3]
+        # Green shifted away from Mint green
+        assert out_t_rgba.getpixel((1, 0))[:3] != (53, 168, 84)
+        assert out_t_rgba.getpixel((2, 0))[:3] != (53, 168, 84)
+        assert out_t_rgba.getpixel((3, 0))[:3] != (53, 168, 84)
+        # Semantic red preserved
+        assert out_t_rgba.getpixel((0, 2)) == (220, 40, 40, 173)
+
+    dst_icon = tmp_path / "icon_out.png"
+    _recolor_folder_png(src, dst_icon, pal, {})
+    with Image.open(dst_icon) as out_i:
+        out_i_rgba = out_i.convert("RGBA")
+        # Exact alpha preserved for every pixel
+        for y in range(4):
+            for x in range(8):
+                assert out_i_rgba.getpixel((x, y))[3] == img.getpixel((x, y))[3]
+        # Mint-Y folder green shifted away
+        assert out_i_rgba.getpixel((1, 1))[:3] != (110, 178, 92)
+        assert out_i_rgba.getpixel((2, 1))[:3] != (110, 178, 92)
+        assert out_i_rgba.getpixel((3, 1))[:3] != (110, 178, 92)
+        # Semantic red and pure gray preserved untouched
+        assert out_i_rgba.getpixel((0, 2)) == (220, 40, 40, 173)
+        assert out_i_rgba.getpixel((1, 2)) == (120, 120, 120, 210)
+
+
+def test_theme_and_icon_disk_cache_hit_and_hardlinks(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    synthetic_mint_themes: Path,
+    synthetic_mint_icons: Path,
+) -> None:
+    cache_root = getattr(isolated_paths, "cache_dir", None) or (isolated_paths.home / ".cache" / "pigmint")
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=synthetic_mint_themes,
+        system_icons_dir=synthetic_mint_icons,
+    )
+
+    rep1 = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#3d7bff",
+        only_targets=("cinnamon_gtk", "icons"),
+    )
+    assert rep1.ok
+    assert rep1.theme_name == "Pigmint-1"
+    assert rep1.icon_theme_name == "Pigmint-Icons-1"
+
+    theme_cache_entries = [p for p in (cache_root / "themes").iterdir() if p.is_dir() and not p.name.startswith(".")]
+    icon_cache_entries = [p for p in (cache_root / "icons").iterdir() if p.is_dir() and not p.name.startswith(".")]
+    assert len(theme_cache_entries) == 1
+    assert len(icon_cache_entries) == 1
+    # index.theme and icon-theme.cache must be excluded from cached template dirs
+    assert not (theme_cache_entries[0] / "index.theme").exists()
+    assert not (icon_cache_entries[0] / "index.theme").exists()
+    assert not (icon_cache_entries[0] / "icon-theme.cache").exists()
+
+    # Second apply with identical palette -> cache hit, new generation names in index.theme
+    rep2 = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#3d7bff",
+        only_targets=("cinnamon_gtk", "icons"),
+    )
+    assert rep2.ok
+    assert rep2.theme_name == "Pigmint-2"
+    assert rep2.icon_theme_name == "Pigmint-Icons-2"
+
+    # Still exactly 1 cached entry each
+    assert len([p for p in (cache_root / "themes").iterdir() if p.is_dir() and not p.name.startswith(".")]) == 1
+    assert len([p for p in (cache_root / "icons").iterdir() if p.is_dir() and not p.name.startswith(".")]) == 1
+
+    # Fresh index.theme files must reflect generation 2 names
+    theme_idx = (isolated_paths.themes_dir / "Pigmint-2" / "index.theme").read_text(encoding="utf-8")
+    icon_idx = (isolated_paths.icons_dir / "Pigmint-Icons-2" / "index.theme").read_text(encoding="utf-8")
+    assert "Name=Pigmint-2" in theme_idx
+    assert "GtkTheme=Pigmint-2" in theme_idx
+    assert "IconTheme=Pigmint-Icons-2" in theme_idx
+    assert "Name=Pigmint-Icons-2" in icon_idx
+
+    # Hardlinked materialization shares inode with cached template files
+    cached_css = theme_cache_entries[0] / "cinnamon" / "cinnamon.css"
+    live_css = isolated_paths.themes_dir / "Pigmint-2" / "cinnamon" / "cinnamon.css"
+    assert cached_css.stat().st_ino == live_css.stat().st_ino
+
+    cached_icon = icon_cache_entries[0] / "places" / "48" / "folder.png"
+    live_icon = isolated_paths.icons_dir / "Pigmint-Icons-2" / "places" / "48" / "folder.png"
+    assert cached_icon.stat().st_ino == live_icon.stat().st_ino
+    assert (isolated_paths.icons_dir / "Pigmint-Icons-2" / "places" / "48" / "inode-directory.png").is_symlink()
+
+
+def test_theme_and_icon_cache_lru_eviction_caps_at_eight(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    synthetic_mint_themes: Path,
+    synthetic_mint_icons: Path,
+) -> None:
+    cache_root = getattr(isolated_paths, "cache_dir", None) or (isolated_paths.home / ".cache" / "pigmint")
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=synthetic_mint_themes,
+        system_icons_dir=synthetic_mint_icons,
+    )
+
+    accents = [
+        "#e04f5f",
+        "#e67e22",
+        "#f1c40f",
+        "#2ecc71",
+        "#1abc9c",
+        "#3498db",
+        "#5b6cf9",
+        "#9b59b6",
+        "#ff4fa3",
+        "#00bcd4",
+    ]
+    for acc in accents:
+        rep = engine.apply(
+            sample_wallpapers["sunset_cyber"],
+            accent_override=acc,
+            only_targets=("cinnamon_gtk", "icons"),
+        )
+        assert rep.ok
+
+    theme_entries = [p for p in (cache_root / "themes").iterdir() if p.is_dir() and not p.name.startswith(".")]
+    icon_entries = [p for p in (cache_root / "icons").iterdir() if p.is_dir() and not p.name.startswith(".")]
+    assert len(theme_entries) <= 8
+    assert len(icon_entries) <= 8
+
+
+def test_discover_icon_bases_collapses_mint_variants_and_orders_families(
+    tmp_path: Path,
+) -> None:
+    sys_icons = tmp_path / "sys_icons"
+    home = tmp_path / "home"
+    user_icons = home / ".icons"
+    local_icons = home / ".local" / "share" / "icons"
+
+    for base_root, theme_names in (
+        (
+            sys_icons,
+            (
+                "Mint-Y",
+                "Mint-Y-Red",
+                "Mint-L",
+                "Mint-L-Aqua",
+                "Mint-X",
+                "Mint-X-Blue",
+                "Adwaita",
+                "hicolor",
+                "default",
+                "LoginIcons",
+                "ubuntu-mono-dark",
+                "Pigmint-Icons-1",
+            ),
+        ),
+        (user_icons, ("Papirus-Dark", "Pigmint-Icons-2")),
+        (local_icons, ("Papirus", "Mint-Y-Purple")),
+    ):
+        for name in theme_names:
+            (base_root / name / "places" / "48").mkdir(parents=True)
+
+    # Theme without places/ directory must be ignored
+    (sys_icons / "CursorOnly" / "cursors").mkdir(parents=True)
+
+    found = discover_icon_bases(system_icons_dir=sys_icons, home=home)
+    assert found == ["Mint-Y", "Mint-L", "Mint-X", "Adwaita", "Papirus", "Papirus-Dark"]
+
+    # If a Mint color variant exists WITHOUT its canonical base family, keep it
+    solo_sys = tmp_path / "solo_sys_icons"
+    (solo_sys / "Mint-L-Teal" / "places" / "48").mkdir(parents=True)
+    assert discover_icon_bases(system_icons_dir=solo_sys, home=None) == ["Mint-L-Teal"]
+
+
+def test_mint_x_png_and_svg_recoloring_guards_ids_and_normalizes_variant(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    sys_icons = tmp_path / "sys_icons"
+    for rel in ("places/16", "places/48", "places/scalable", "places/symbolic"):
+        (sys_icons / "Mint-X" / rel).mkdir(parents=True)
+    (sys_icons / "Mint-X-Aqua" / "places" / "48").mkdir(parents=True)
+
+    # PNG folder icon (Mint green)
+    png_48 = Image.new("RGBA", (48, 48), (110, 178, 92, 255))
+    png_48.save(sys_icons / "Mint-X" / "places" / "48" / "folder.png")
+
+    # SVG folder icon with id=, href=, url() guards plus fill=, #RGB, and rgba()
+    svg_content = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
+        '  <defs><linearGradient id="#6eb25c"/></defs>\n'
+        '  <use href="#6eb25c"/>\n'
+        '  <rect fill="#6eb25c" mask="url(#6eb25c)" width="40" height="30"/>\n'
+        '  <path style="fill:rgba(110, 178, 92, 0.75);stroke:#6b5" d="M0 0h10v10z"/>\n'
+        '  <circle fill="#e82127" cx="5" cy="5" r="2"/>\n'
+        "</svg>\n"
+    )
+    (sys_icons / "Mint-X" / "places" / "scalable" / "folder.svg").write_text(svg_content, encoding="utf-8")
+
+    # Symbolic SVGs must NOT be recolored
+    sym_svg = '<svg><path fill="#6eb25c" d="M0 0h8v8z"/></svg>\n'
+    (sys_icons / "Mint-X" / "places" / "symbolic" / "folder.svg").write_text(sym_svg, encoding="utf-8")
+    (sys_icons / "Mint-X" / "places" / "16" / "folder-symbolic.svg").write_text(sym_svg, encoding="utf-8")
+
+    # Live gsettings points to Mint-X-Aqua -> must auto-normalize to Mint-X
+    fake_gsettings.set("org.cinnamon.desktop.interface", "icon-theme", "Mint-X-Aqua")
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=sys_icons,
+    )
+    rep = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#3d7bff",
+        only_targets=("icons",),
+    )
+    assert rep.ok
+    icon_res = next(r for r in rep.results if r.name == "icons")
+    assert "from Mint-X" in icon_res.message
+
+    out_dir = isolated_paths.icons_dir / rep.icon_theme_name
+    index_txt = (out_dir / "index.theme").read_text(encoding="utf-8")
+    assert "Inherits=Mint-X,Adwaita,gnome,hicolor" in index_txt
+
+    with Image.open(out_dir / "places" / "48" / "folder.png") as im:
+        assert im.getpixel((0, 0))[:3] != (110, 178, 92)
+
+    svg_out = (out_dir / "places" / "scalable" / "folder.svg").read_text(encoding="utf-8")
+    assert 'id="#6eb25c"' in svg_out
+    assert 'href="#6eb25c"' in svg_out
+    assert "url(#6eb25c)" in svg_out
+    assert 'fill="#6eb25c"' not in svg_out
+    assert "rgba(110, 178, 92, 0.75)" not in svg_out
+    assert ", 0.75)" in svg_out
+    assert 'fill="#e82127"' in svg_out  # semantic red preserved
+
+    # Symbolic files untouched
+    assert (out_dir / "places" / "symbolic" / "folder.svg").read_text(encoding="utf-8") == sym_svg
+    assert (out_dir / "places" / "16" / "folder-symbolic.svg").read_text(encoding="utf-8") == sym_svg
+
+
+def test_mint_l_and_mint_l_blue_auto_detection(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    sys_icons = tmp_path / "sys_icons"
+    for name in ("Mint-Y", "Mint-L", "Mint-L-Blue"):
+        p = sys_icons / name / "places" / "48"
+        p.mkdir(parents=True)
+        Image.new("RGBA", (48, 48), (110, 178, 92, 255)).save(p / "folder.png")
+
+    fake_gsettings.set("org.cinnamon.desktop.interface", "icon-theme", "Mint-L-Blue")
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=sys_icons,
+    )
+    rep = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("icons",))
+    assert rep.ok
+    assert "from Mint-L" in next(r for r in rep.results if r.name == "icons").message
+    idx = (isolated_paths.icons_dir / rep.icon_theme_name / "index.theme").read_text(encoding="utf-8")
+    assert "Inherits=Mint-L,Mint-Y,Adwaita,gnome,hicolor" in idx
+
+    # Explicit override with Mint-L also works without mutating engine.config
+    rep2 = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("icons",), icon_base="Mint-L")
+    assert rep2.ok
+    assert engine.config.icon_base == "auto"
+    assert "from Mint-L" in next(r for r in rep2.results if r.name == "icons").message
+
+
+def test_non_mint_blue_theme_auto_detects_hue_and_avoids_cache_collision(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    sys_icons = tmp_path / "sys_icons"
+    # Synthetic Papirus with blue #4a88d8 folder PNG and SVG
+    for rel in ("places/48", "places/scalable"):
+        (sys_icons / "Papirus" / rel).mkdir(parents=True)
+    blue_rgb = hex_to_rgb("#4a88d8")
+    Image.new("RGBA", (48, 48), (*blue_rgb, 255)).save(sys_icons / "Papirus" / "places" / "48" / "folder.png")
+    (sys_icons / "Papirus" / "places" / "scalable" / "folder.svg").write_text(
+        '<svg><rect fill="#4a88d8" width="48" height="36"/><rect fill="#e82127" width="4" height="4"/></svg>\n',
+        encoding="utf-8",
+    )
+
+    # Also add Mint-X so we can verify switching bases never collides in disk cache
+    (sys_icons / "Mint-X" / "places" / "48").mkdir(parents=True)
+    Image.new("RGBA", (48, 48), (110, 178, 92, 255)).save(sys_icons / "Mint-X" / "places" / "48" / "folder.png")
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=sys_icons,
+    )
+
+    rep_pap = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#ff6633",
+        only_targets=("icons",),
+        icon_base="Papirus",
+    )
+    assert rep_pap.ok
+    assert "from Papirus" in next(r for r in rep_pap.results if r.name == "icons").message
+    out_pap = isolated_paths.icons_dir / rep_pap.icon_theme_name
+    assert "Inherits=Papirus,Mint-Y,Adwaita,gnome,hicolor" in (out_pap / "index.theme").read_text(encoding="utf-8")
+
+    with Image.open(out_pap / "places" / "48" / "folder.png") as im:
+        px = im.getpixel((0, 0))[:3]
+        assert px != blue_rgb
+    svg_pap = (out_pap / "places" / "scalable" / "folder.svg").read_text(encoding="utf-8")
+    assert 'fill="#4a88d8"' not in svg_pap
+    assert 'fill="#e82127"' in svg_pap
+
+    # Switch to Mint-X with identical palette -> must produce a distinct cache entry
+    rep_mx = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#ff6633",
+        only_targets=("icons",),
+        icon_base="Mint-X",
+    )
+    assert rep_mx.ok
+    out_mx = isolated_paths.icons_dir / rep_mx.icon_theme_name
+    assert "Inherits=Mint-X,Adwaita,gnome,hicolor" in (out_mx / "index.theme").read_text(encoding="utf-8")
+
+    cache_root = getattr(isolated_paths, "cache_dir", None) or (isolated_paths.home / ".cache" / "pigmint")
+    icon_cache_entries = [p for p in (cache_root / "icons").iterdir() if p.is_dir() and not p.name.startswith(".")]
+    assert len(icon_cache_entries) == 2
+
+    # Verify hue wraparound helper around 0/360 degrees
+    assert _hue_in_band(5.0, (340.0, 64.0)) is True
+    assert _hue_in_band(350.0, (340.0, 64.0)) is True
+    assert _hue_in_band(180.0, (340.0, 64.0)) is False
+
+
+def test_config_icon_base_persistence_and_svg_helper(
+    sample_wallpapers: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg = PigmintConfig(icon_base="  Mint-X  ")
+    cfg.save(cfg_path)
+    loaded = PigmintConfig.load(cfg_path)
+    assert loaded.icon_base == "Mint-X"
+
+    # Empty / whitespace defaults back to "auto"
+    cfg_path.write_text('mode = "dark"\nicon_base = "   "\n', encoding="utf-8")
+    assert PigmintConfig.load(cfg_path).icon_base == "auto"
+
+    # [theme] table fallback supported on load
+    cfg_path.write_text('[theme]\nicon_base = "Papirus"\n', encoding="utf-8")
+    assert PigmintConfig.load(cfg_path).icon_base == "Papirus"
+
+    # Direct _recolor_folder_svg check with rgb() token
+    pal = extract_palette(sample_wallpapers["sunset_cyber"], accent_override="#ff6633")
+    src_svg = tmp_path / "in.svg"
+    dst_svg = tmp_path / "out.svg"
+    src_svg.write_text('<svg><rect fill="rgb(110, 178, 92)" id="#6eb25c"/></svg>\n', encoding="utf-8")
+    _recolor_folder_svg(src_svg, dst_svg, pal, (98.0, 185.0), 0.68, {}, None)
+    result = dst_svg.read_text(encoding="utf-8")
+    assert "rgb(110, 178, 92)" not in result
+    assert 'id="#6eb25c"' in result

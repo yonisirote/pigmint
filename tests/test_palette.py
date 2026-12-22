@@ -272,3 +272,203 @@ def test_from_colors_toml_missing_required_raises() -> None:
 
     with pytest.raises(ValueError, match="missing"):
         Palette.from_colors_toml('accent = "#ff0000"\nbackground = "#111111"\n')
+
+
+def test_extract_palette_cache_hit_and_invalidation(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from pigmint import palette as palette_mod
+
+    wp = tmp_path / "cached.png"
+    Image.new("RGB", (64, 64), (20, 80, 220)).save(wp)
+
+    calls = 0
+    real_sample = palette_mod._sample_image
+
+    def counting_sample(image_path: str | Path, max_dim: int = 160):
+        nonlocal calls
+        calls += 1
+        return real_sample(image_path, max_dim=max_dim)
+
+    monkeypatch.setattr(palette_mod, "_sample_image", counting_sample)
+    palette_mod._CLUSTER_CACHE.clear()
+
+    pal1 = extract_palette(wp, mode="dark", extract_mode="vibrant")
+    assert calls == 1
+
+    # Identical call must hit cache and return identical palette
+    pal2 = extract_palette(wp, mode="dark", extract_mode="vibrant")
+    assert calls == 1
+    assert pal2 == pal1
+
+    # Different theme parameters must also reuse cached clusters without re-decoding
+    pal_shifted = extract_palette(wp, mode="light", extract_mode="pastel", saturation=1.2, hue_shift=45.0)
+    assert calls == 1
+    assert pal_shifted.mode == "light"
+    assert pal_shifted.hue_shift == 45.0
+
+    # Updating file content + mtime_ns must invalidate cache
+    st_before = wp.stat()
+    Image.new("RGB", (96, 96), (220, 60, 20)).save(wp)
+    new_mtime_ns = st_before.st_mtime_ns + 1_000_000_000
+    os.utime(wp, ns=(new_mtime_ns, new_mtime_ns))
+
+    pal3 = extract_palette(wp, mode="dark", extract_mode="vibrant")
+    assert calls == 2
+    assert pal3.accent != pal1.accent
+
+
+def test_pigmint_paths_cache_dir_and_backwards_compat(tmp_path: Path, monkeypatch) -> None:
+    from pigmint.state import PigmintPaths
+
+    home = tmp_path / "home"
+    custom_cache = tmp_path / "custom_cache"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(custom_cache))
+
+    paths = PigmintPaths.from_env(home_override=home)
+    assert paths.cache_dir == custom_cache / "pigmint"
+    paths.ensure_dirs()
+    assert paths.cache_dir.is_dir()
+
+    # Backwards-compatible construction without cache_dir
+    legacy = PigmintPaths(
+        home=home,
+        config_dir=home / ".config" / "pigmint",
+        state_dir=home / ".local" / "state" / "pigmint",
+        data_dir=home / ".local" / "share" / "pigmint",
+        themes_dir=home / ".themes",
+        icons_dir=home / ".icons",
+    )
+    assert legacy.cache_dir == home / ".cache" / "pigmint"
+
+
+def test_gsettings_client_gio_acceleration_and_fallback(monkeypatch) -> None:
+    from pigmint.gsettings import GSettingsClient
+
+    synced = 0
+    store: dict[tuple[str, str], tuple[str, object]] = {
+        ("org.example.app", "name"): ("s", "Mint-Y-Dark"),
+        ("org.example.app", "enabled"): ("b", True),
+    }
+
+    class FakeVariantType:
+        def __init__(self, t: str) -> None:
+            self._t = t
+
+        def dup_string(self) -> str:
+            return self._t
+
+    class FakeVariant:
+        def __init__(self, t: str, val: object) -> None:
+            self._t = t
+            self._val = val
+
+        def get_type_string(self) -> str:
+            return self._t
+
+        def get_string(self) -> str:
+            return str(self._val)
+
+        def print_(self, annotate: bool) -> str:
+            assert annotate is False
+            if self._t == "b":
+                return "true" if self._val else "false"
+            return str(self._val)
+
+    class FakeKey:
+        def __init__(self, t: str) -> None:
+            self._t = t
+
+        def get_value_type(self) -> FakeVariantType:
+            return FakeVariantType(self._t)
+
+    class FakeSchema:
+        def __init__(self, schema: str) -> None:
+            self._schema = schema
+
+        def has_key(self, key: str) -> bool:
+            return (self._schema, key) in store
+
+        def get_key(self, key: str) -> FakeKey:
+            return FakeKey(store[(self._schema, key)][0])
+
+    class FakeSettings:
+        def __init__(self, schema: str) -> None:
+            self._schema = schema
+
+        @classmethod
+        def new(cls, schema: str) -> "FakeSettings":
+            return cls(schema)
+
+        @staticmethod
+        def sync() -> None:
+            nonlocal synced
+            synced += 1
+
+        def get_value(self, key: str) -> FakeVariant:
+            t, v = store[(self._schema, key)]
+            return FakeVariant(t, v)
+
+        def set_string(self, key: str, value: str) -> bool:
+            store[(self._schema, key)] = ("s", value)
+            return True
+
+        def set_value(self, key: str, variant: FakeVariant) -> bool:
+            store[(self._schema, key)] = (variant._t, variant._val)
+            return True
+
+    class FakeSchemaSource:
+        @staticmethod
+        def lookup(schema: str, recursive: bool) -> FakeSchema | None:
+            assert recursive is True
+            return FakeSchema(schema) if any(s == schema for s, _ in store) else None
+
+    class FakeGio:
+        Settings = FakeSettings
+
+    class FakeGLib:
+        class Variant:
+            @staticmethod
+            def parse(vtype: FakeVariantType, text: str, limit, endptr) -> FakeVariant:
+                if vtype.dup_string() == "b":
+                    return FakeVariant("b", text == "true")
+                return FakeVariant(vtype.dup_string(), text)
+
+    client = GSettingsClient()
+    client._gio_loaded = True
+    client._gio = FakeGio
+    client._glib = FakeGLib
+    client._schema_source = FakeSchemaSource()
+
+    # Fail if subprocess is unexpectedly invoked during Gio hits
+    def fail_run(*args, **kwargs):
+        raise AssertionError(f"subprocess fallback should not run: {args}")
+
+    monkeypatch.setattr(client, "_run", fail_run)
+
+    assert client.has_schema("org.example.app") is True
+    assert client.get("org.example.app", "name") == "Mint-Y-Dark"
+    assert client.get("org.example.app", "enabled") == "true"
+    assert client.set("org.example.app", "name", "Pigmint-Dark") is True
+    assert client.set("org.example.app", "enabled", "false") is True
+    assert synced == 2
+    assert client.get("org.example.app", "name") == "Pigmint-Dark"
+    assert client.get("org.example.app", "enabled") == "false"
+
+    # Fallback when Gio lookup returns None
+    sub_calls: list[list[str]] = []
+
+    def fake_run(args, input_text=None):
+        sub_calls.append(args)
+        if args[1] == "list-schemas":
+            return 0, "org.fallback.only", ""
+        if args[1] == "get":
+            return 0, "'fallback-value'", ""
+        return 0, "", ""
+
+    client._gsettings_bin = "/usr/bin/gsettings"
+    monkeypatch.setattr(client, "_run", fake_run)
+    assert client.has_schema("org.fallback.only") is True
+    assert client.get("org.fallback.only", "k") == "fallback-value"
+    assert client.set("org.fallback.only", "k", "v") is True
+    assert len(sub_calls) == 3

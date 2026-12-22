@@ -9,7 +9,7 @@ import re
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -309,6 +309,7 @@ class PigmintEngine:
         dry_run: bool = False,
         record_history: bool = True,
         skip_if_state_matches_sig: Optional[Tuple[str, int]] = None,
+        icon_base: Optional[str] = None,
     ) -> ApplyReport:
         state = load_state(self.paths)
         if skip_if_state_matches_sig is not None:
@@ -335,11 +336,16 @@ class PigmintEngine:
         slot = str(gen)
         icon_slot = str(gen)
 
+        effective_config = (
+            replace(self.config, icon_base=icon_base).validate()
+            if icon_base is not None
+            else self.config
+        )
         sync_gs = _SynchronizedSettingsBackend(self.gsettings)
         ctx = TargetContext(
             palette=palette,
             paths=self.paths,
-            config=self.config,
+            config=effective_config,
             gsettings=sync_gs,
             slot=slot,
             icon_slot=icon_slot,
@@ -482,6 +488,7 @@ class PigmintEngine:
         dry_run: bool = False,
         record_history: bool = True,
         skip_if_state_matches_sig: Optional[Tuple[str, int]] = None,
+        icon_base: Optional[str] = None,
     ) -> ApplyReport:
         """Extract palette from wallpaper and apply across all selected Linux Mint targets."""
         with acquire_lock(self.paths):
@@ -503,6 +510,7 @@ class PigmintEngine:
                 dry_run=dry_run,
                 record_history=record_history,
                 skip_if_state_matches_sig=skip_if_state_matches_sig,
+                icon_base=icon_base,
             )
 
     def reset(self) -> Dict[str, object]:
@@ -798,6 +806,7 @@ class PigmintEngine:
         saturation: Optional[float] = None,
         hue_shift: Optional[float] = None,
         accent_override: Optional[str] = None,
+        icon_base: Optional[str] = None,
         dry_run: bool = False,
     ) -> ApplyReport:
         """Discover local wallpapers and apply the next (or random) one."""
@@ -853,6 +862,7 @@ class PigmintEngine:
             saturation=saturation,
             hue_shift=hue_shift,
             accent_override=accent_override,
+            icon_base=icon_base,
             dry_run=dry_run,
         )
 

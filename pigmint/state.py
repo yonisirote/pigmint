@@ -22,6 +22,11 @@ class PigmintPaths:
     data_dir: Path
     themes_dir: Path
     icons_dir: Path
+    cache_dir: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        if self.cache_dir is None:
+            self.cache_dir = self.home / ".cache" / "pigmint"
 
     @classmethod
     def from_env(cls, home_override: Optional[Path] = None) -> "PigmintPaths":
@@ -29,6 +34,7 @@ class PigmintPaths:
         xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
         xdg_state = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state"))
         xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
+        xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or (home / ".cache"))
         return cls(
             home=home,
             config_dir=xdg_config / "pigmint",
@@ -36,6 +42,7 @@ class PigmintPaths:
             data_dir=xdg_data / "pigmint",
             themes_dir=home / ".themes",
             icons_dir=home / ".icons",
+            cache_dir=xdg_cache / "pigmint",
         )
 
     @property
@@ -79,7 +86,7 @@ class PigmintPaths:
         return self.state_dir / "watcher.lock"
 
     def ensure_dirs(self) -> None:
-        for d in (
+        dirs = (
             self.config_dir,
             self.user_templates_dir,
             self.hooks_dir,
@@ -87,10 +94,13 @@ class PigmintPaths:
             self.state_dir,
             self.current_dir,
             self.data_dir,
+            self.cache_dir,
             self.themes_dir,
             self.icons_dir,
-        ):
-            d.mkdir(parents=True, exist_ok=True)
+        )
+        for d in dirs:
+            if d is not None:
+                d.mkdir(parents=True, exist_ok=True)
 
 
 @contextmanager

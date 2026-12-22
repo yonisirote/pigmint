@@ -1,21 +1,48 @@
-"""Dual-slot Mint-Y folder icon theme generator with PNG perceptual recoloring and SVG fallback."""
+"""Dual-slot folder icon theme generator supporting Mint-Y, Mint-L, Mint-X, and installed icon themes."""
 
 from __future__ import annotations
 
+import hashlib
+import math
 import os
 import re
 import shutil
 import subprocess
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from PIL import Image
 
-from pigmint.oklab import RGB, hex_to_rgb, oklch_to_rgb, rgb_to_oklch
+from pigmint.oklab import RGB, hex_to_rgb, oklch_to_rgb, parse_color, rgb_to_hex, rgb_to_oklch
 from pigmint.palette import Palette
+from pigmint.state import load_backup
 from pigmint.targets.base import TargetContext, TargetResult
 
 _GENERATED_ICON_RE = re.compile(r"^Pigmint-Icons-\d+$")
+_MINT_FAMILIES: Tuple[str, ...] = ("Mint-Y", "Mint-L", "Mint-X")
+_MINT_VARIANT_RE = re.compile(r"^(Mint-[YLX])-.+$")
+_IGNORED_ICON_THEMES = frozenset({"default", "hicolor", "LoginIcons"})
+
+_MINT_HUE_BAND: Tuple[float, float] = (98.0, 185.0)
+_MINT_REF_L = 0.68
+_NON_MINT_HUE_HALF_WIDTH = 42.0
+
+_ICON_CACHE_VERSION = "v2"
+_MAX_CACHED_ICONS = 8
+_EXCLUDED_ICON_CACHE_FILES = frozenset({"index.theme", "icon-theme.cache"})
+
+_SVG_COLOR_RE = re.compile(
+    r"((?<!url\()(?<!id=\")(?<!href=\")#[0-9a-fA-F]{6}\b"
+    r"|(?<!url\()(?<!id=\")(?<!href=\")#[0-9a-fA-F]{3}\b"
+    r"|rgba?\(\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?(?:\s*,\s*[0-9.]+)?\s*\))"
+)
+_RGBA_ALPHA_RE = re.compile(
+    r"^rgba\(\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?\s*,\s*([0-9.]+)\s*\)$",
+    re.IGNORECASE,
+)
 
 _FALLBACK_ICON_NAMES = (
     "folder",
@@ -34,59 +61,529 @@ _FALLBACK_ICON_NAMES = (
 )
 
 
-def _recolor_folder_png(src_path: Path, dst_path: Path, palette: Palette, cache: Dict[RGB, RGB]) -> None:
-    """Recolor green Mint-Y folder hues in a PNG icon while preserving shadows and glyphs."""
-    body_lch = rgb_to_oklch(hex_to_rgb(palette.folder_body))
+def _is_ignored_theme(name: str) -> bool:
+    return (
+        not name
+        or name.startswith(".")
+        or name.startswith("Pigmint-Icons")
+        or name.startswith("ubuntu-mono-")
+        or name in _IGNORED_ICON_THEMES
+    )
+
+
+def _is_mint_theme(name: str) -> bool:
+    return name in _MINT_FAMILIES or name.startswith("Mint-")
+
+
+def _hue_in_band(hue: float, hue_band: Tuple[float, float]) -> bool:
+    """Return True if hue (degrees) lies inside hue_band, handling 0/360 wraparound."""
+    h = hue % 360.0
+    low = hue_band[0] % 360.0
+    high = hue_band[1] % 360.0
+    if low <= high:
+        return low <= h <= high
+    return h >= low or h <= high
+
+
+def _search_roots(system_icons_dir: Path, home: Optional[Path] = None, icons_dir: Optional[Path] = None) -> List[Path]:
+    candidates: List[Path] = [system_icons_dir]
+    if icons_dir is not None:
+        candidates.append(icons_dir)
+    if home is not None:
+        if icons_dir is None:
+            candidates.append(home / ".icons")
+        candidates.append(home / ".local" / "share" / "icons")
+    roots: List[Path] = []
+    seen: Set[Path] = set()
+    for path in candidates:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if resolved not in seen:
+            seen.add(resolved)
+            roots.append(path)
+    return roots
+
+
+def _find_places_dir(name: str, roots: List[Path]) -> Optional[Path]:
+    for root in roots:
+        places = root / name / "places"
+        if places.is_dir():
+            return places
+    return None
+
+
+def _normalize_mint_variant(name: str, roots: List[Path]) -> str:
+    match = _MINT_VARIANT_RE.match(name)
+    if match:
+        family = match.group(1)
+        if _find_places_dir(family, roots) is not None:
+            return family
+    return name
+
+
+def discover_icon_bases(
+    system_icons_dir: Path = Path("/usr/share/icons"),
+    home: Optional[Path] = None,
+) -> List[str]:
+    """Discover installed icon themes containing a places/ directory.
+
+    Collapses Mint-{Y,L,X}-<Color> sub-variants into their canonical base family
+    when the base family exists, and orders Mint families first followed by all
+    other themes alphabetically.
+    """
+    roots = _search_roots(system_icons_dir, home=home)
+    raw_names: Set[str] = set()
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = list(root.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_dir() or _is_ignored_theme(entry.name):
+                continue
+            if (entry / "places").is_dir():
+                raw_names.add(entry.name)
+
+    collapsed: Set[str] = set()
+    for name in raw_names:
+        match = _MINT_VARIANT_RE.match(name)
+        if match and match.group(1) in raw_names:
+            collapsed.add(match.group(1))
+        else:
+            collapsed.add(name)
+
+    mint_ordered = [fam for fam in _MINT_FAMILIES if fam in collapsed]
+    others = sorted((n for n in collapsed if n not in _MINT_FAMILIES), key=lambda s: (s.casefold(), s))
+    return mint_ordered + others
+
+
+def _resolve_icon_base(ctx: TargetContext) -> Tuple[Optional[str], Optional[Path]]:
+    """Resolve the base icon theme name and its places/ directory for ctx."""
+    roots = _search_roots(ctx.system_icons_dir, home=ctx.paths.home, icons_dir=ctx.paths.icons_dir)
+
+    configured = (getattr(ctx.config, "icon_base", "auto") or "auto").strip()
+    requested: Optional[str] = None
+    if configured and configured.lower() != "auto":
+        requested = configured
+    else:
+        backup = load_backup(ctx.paths)
+        if isinstance(backup, dict) and isinstance(backup.get("gsettings"), dict):
+            raw_backup = backup["gsettings"].get("org.cinnamon.desktop.interface::icon-theme")
+            if raw_backup is not None:
+                cleaned = str(raw_backup).strip().strip("'\"")
+                if cleaned and not cleaned.startswith("Pigmint-Icons"):
+                    requested = cleaned
+        if not requested:
+            live = ctx.gsettings.get("org.cinnamon.desktop.interface", "icon-theme")
+            if live is not None:
+                cleaned = str(live).strip().strip("'\"")
+                if cleaned and not cleaned.startswith("Pigmint-Icons"):
+                    requested = cleaned
+
+    if requested and not requested.startswith("Pigmint-Icons"):
+        normalized = _normalize_mint_variant(requested, roots)
+        places = _find_places_dir(normalized, roots)
+        if places is not None:
+            return normalized, places
+
+    for fam in _MINT_FAMILIES:
+        places = _find_places_dir(fam, roots)
+        if places is not None:
+            return fam, places
+
+    return None, None
+
+
+def _dominant_hue_band_from_samples(samples: List[Tuple[float, float, float]]) -> Optional[Tuple[Tuple[float, float], float]]:
+    """Compute dominant (±42°) OKLCH hue band and reference lightness from (L, C, H) samples."""
+    if not samples:
+        return None
+    bins = [0.0] * 36
+    for _l, c, h in samples:
+        idx = int((h % 360.0) // 10.0) % 36
+        bins[idx] += c
+    best_idx = max(range(36), key=lambda i: bins[i])
+    if bins[best_idx] <= 0.0:
+        return None
+    peak_center = best_idx * 10.0 + 5.0
+
+    sin_sum = 0.0
+    cos_sum = 0.0
+    l_num = 0.0
+    w_sum = 0.0
+    for l_val, c_val, h_val in samples:
+        diff = abs(((h_val - peak_center + 180.0) % 360.0) - 180.0)
+        if diff <= 25.0:
+            rad = math.radians(h_val)
+            sin_sum += math.sin(rad) * c_val
+            cos_sum += math.cos(rad) * c_val
+            l_num += l_val * c_val
+            w_sum += c_val
+
+    if w_sum <= 0.0:
+        return None
+    dominant_h = math.degrees(math.atan2(sin_sum, cos_sum)) % 360.0
+    ref_l = max(0.25, min(0.85, l_num / w_sum))
+    low = (dominant_h - _NON_MINT_HUE_HALF_WIDTH) % 360.0
+    high = (dominant_h + _NON_MINT_HUE_HALF_WIDTH) % 360.0
+    return (low, high), ref_l
+
+
+def _detect_folder_hue_band(base_name: str, places_dir: Path) -> Tuple[Tuple[float, float], float]:
+    """Return (hue_band, ref_l) for Mint themes or auto-detect from a non-Mint folder icon."""
+    if _is_mint_theme(base_name):
+        return _MINT_HUE_BAND, _MINT_REF_L
+
+    preferred_dirs = ("48", "64", "scalable", "32", "128", "24", "22", "16")
+    for sub in preferred_dirs:
+        sub_dir = places_dir / sub
+        if not sub_dir.is_dir():
+            continue
+        png_rep = sub_dir / "folder.png"
+        if png_rep.is_file():
+            try:
+                with Image.open(png_rep) as im:
+                    rgba = im.convert("RGBA")
+                    if rgba.width > 64 or rgba.height > 64:
+                        rgba.thumbnail((64, 64), Image.Resampling.NEAREST)
+                    samples: List[Tuple[float, float, float]] = []
+                    pixels = rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata()
+                    for r, g, b, a in pixels:
+                        if a < 128 or (r == g == b):
+                            continue
+                        l_val, c_val, h_val = rgb_to_oklch((r, g, b))
+                        if c_val >= 0.04:
+                            samples.append((l_val, c_val, h_val))
+                    detected = _dominant_hue_band_from_samples(samples)
+                    if detected is not None:
+                        return detected
+            except OSError:
+                pass
+        svg_rep = sub_dir / "folder.svg"
+        if svg_rep.is_file():
+            try:
+                text = svg_rep.read_text(encoding="utf-8", errors="ignore")
+                samples = []
+                for match in _SVG_COLOR_RE.finditer(text):
+                    try:
+                        rgb, alpha = parse_color(match.group(1))
+                    except ValueError:
+                        continue
+                    if alpha < 0.5 or (rgb[0] == rgb[1] == rgb[2]):
+                        continue
+                    l_val, c_val, h_val = rgb_to_oklch(rgb)
+                    if c_val >= 0.04:
+                        samples.append((l_val, c_val, h_val))
+                detected = _dominant_hue_band_from_samples(samples)
+                if detected is not None:
+                    return detected
+            except OSError:
+                pass
+
+    return _MINT_HUE_BAND, _MINT_REF_L
+
+
+def _cache_root(ctx: TargetContext) -> Path:
+    return getattr(ctx.paths, "cache_dir", None) or (ctx.paths.home / ".cache" / "pigmint")
+
+
+def _icon_cache_key(
+    base_name: str,
+    places_dir: Path,
+    mtime_ns: int,
+    palette: Palette,
+    hue_band: Tuple[float, float] = _MINT_HUE_BAND,
+    ref_l: float = _MINT_REF_L,
+) -> str:
+    payload = "\x00".join(
+        (
+            _ICON_CACHE_VERSION,
+            base_name,
+            str(places_dir),
+            str(mtime_ns),
+            f"{hue_band[0]:.2f}:{hue_band[1]:.2f}:{ref_l:.4f}",
+            palette.folder_body,
+            palette.folder_tab,
+            palette.folder_symbol,
+            palette.accent_hover,
+        )
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _materialize_tree(
+    src_root: Path,
+    dst_root: Path,
+    *,
+    exclude_names: frozenset[str] = frozenset(),
+    hardlink: bool = True,
+) -> None:
+    """Copy or hardlink a directory tree preserving symlinks."""
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for root, dirnames, filenames in os.walk(src_root, followlinks=False):
+        root_path = Path(root)
+        rel_root = root_path.relative_to(src_root)
+        out_dir = dst_root if rel_root == Path(".") else dst_root / rel_root
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for dname in dirnames:
+            src_d = root_path / dname
+            dst_d = out_dir / dname
+            if src_d.is_symlink():
+                os.symlink(os.readlink(src_d), dst_d)
+            else:
+                dst_d.mkdir(parents=True, exist_ok=True)
+        for fname in filenames:
+            if rel_root == Path(".") and fname in exclude_names:
+                continue
+            src_f = root_path / fname
+            dst_f = out_dir / fname
+            if src_f.is_symlink():
+                os.symlink(os.readlink(src_f), dst_f)
+            elif hardlink:
+                try:
+                    os.link(src_f, dst_f)
+                except OSError:
+                    shutil.copy2(src_f, dst_f)
+            else:
+                shutil.copy2(src_f, dst_f)
+
+
+def _evict_lru_cache(cache_dir: Path, max_entries: int, keep_name: Optional[str] = None) -> None:
+    entries: List[Tuple[int, str, Path]] = []
+    for entry in cache_dir.iterdir():
+        if entry.name.startswith(".") or not entry.is_dir() or entry.is_symlink():
+            continue
+        try:
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError:
+            continue
+        entries.append((mtime_ns, entry.name, entry))
+    if len(entries) <= max_entries:
+        return
+    entries.sort(key=lambda item: (item[0], item[1]))
+    excess = len(entries) - max_entries
+    for _mtime, name, path in entries:
+        if excess <= 0:
+            break
+        if keep_name is not None and name == keep_name:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        excess -= 1
+
+
+def _save_tree_to_cache(
+    src_dir: Path,
+    cache_dir: Path,
+    cache_key: str,
+    *,
+    exclude_names: frozenset[str],
+    max_entries: int,
+) -> None:
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        entry_dir = cache_dir / cache_key
+        if entry_dir.is_dir():
+            os.utime(entry_dir, None)
+        else:
+            tmp_dir = cache_dir / f".{cache_key}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp"
+            try:
+                _materialize_tree(src_dir, tmp_dir, exclude_names=exclude_names, hardlink=True)
+                try:
+                    tmp_dir.replace(entry_dir)
+                except OSError:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+            except Exception:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                raise
+        _evict_lru_cache(cache_dir, max_entries=max_entries, keep_name=cache_key)
+    except OSError:
+        pass
+
+
+def _recolor_rgb_in_band(
+    rgb: RGB,
+    body_lch: Tuple[float, float, float],
+    hue_band: Tuple[float, float],
+    ref_l: float,
+) -> RGB:
+    if rgb[0] == rgb[1] == rgb[2]:
+        return rgb
     L_body, C_body, H_body = body_lch
-    mint_folder_ref_L = 0.68
+    L, C, H = rgb_to_oklch(rgb)
+    if _hue_in_band(H, hue_band) and C >= 0.025:
+        new_L = max(0.14, min(0.92, L_body + (L - ref_l) * 0.85))
+        new_C = max(0.02, min(0.24, C_body * (0.55 + 0.45 * min(1.3, C / 0.14))))
+        return oklch_to_rgb((new_L, new_C, H_body))
+    return rgb
+
+
+def _recolor_folder_png(
+    src_path: Path,
+    dst_path: Path,
+    palette: Palette,
+    cache: Dict[RGB, RGB],
+    *,
+    body_lch: Optional[Tuple[float, float, float]] = None,
+    hue_band: Tuple[float, float] = _MINT_HUE_BAND,
+    ref_l: float = _MINT_REF_L,
+    lock: Optional[threading.Lock] = None,
+) -> None:
+    """Recolor folder hues in a PNG icon while preserving exact alpha."""
+    resolved_body_lch = (
+        body_lch if body_lch is not None else rgb_to_oklch(hex_to_rgb(palette.folder_body))
+    )
 
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
-        colors = rgba.getcolors(maxcolors=1024)
-        if colors is not None:
-            has_recolorable = False
-            for _count, (r, g, b, a) in colors:
-                if a == 0:
-                    continue
-                _L, C, H = rgb_to_oklch((r, g, b))
-                if 98.0 <= H <= 185.0 and C >= 0.025:
-                    has_recolorable = True
-                    break
-            if not has_recolorable:
-                dst_path.parent.mkdir(parents=True, exist_ok=True)
-                if src_path != dst_path:
-                    shutil.copy2(src_path, dst_path)
-                return
-        pixels = list(rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata())
-        out_pixels: List[Tuple[int, int, int, int]] = []
-        changed = False
-        for r, g, b, a in pixels:
-            if a == 0:
-                out_pixels.append((r, g, b, 0))
-                continue
-            key = (r, g, b)
-            mapped = cache.get(key)
-            if mapped is None:
-                L, C, H = rgb_to_oklch(key)
-                # Mint-Y default green/olive folder band
-                if 98.0 <= H <= 185.0 and C >= 0.025:
-                    new_L = max(0.14, min(0.92, L_body + (L - mint_folder_ref_L) * 0.85))
-                    new_C = max(0.02, min(0.24, C_body * (0.55 + 0.45 * min(1.3, C / 0.14))))
-                    mapped = oklch_to_rgb((new_L, new_C, H_body))
-                else:
-                    mapped = key
-                cache[key] = mapped
-            if mapped != key:
-                changed = True
-            out_pixels.append((mapped[0], mapped[1], mapped[2], a))
+        alpha = rgba.getchannel("A")
+        q = rgba.convert("RGB").quantize(
+            colors=256,
+            method=Image.Quantize.FASTOCTREE,
+            dither=Image.Dither.NONE,
+        )
+        pal = q.getpalette()
+        hist = q.histogram()
 
         dst_path.parent.mkdir(parents=True, exist_ok=True)
-        if changed:
-            out = Image.new("RGBA", rgba.size)
-            out.putdata(out_pixels)
-            out.save(dst_path, format="PNG")
+        if not pal:
+            if src_path != dst_path:
+                shutil.copy2(src_path, dst_path)
+            return
+
+        num_entries = len(pal) // 3
+        hist_len = len(hist)
+        candidate_keys: List[RGB] = []
+        seen_keys: Set[RGB] = set()
+        for idx in range(num_entries):
+            if idx < hist_len and hist[idx] == 0:
+                continue
+            off = idx * 3
+            r, g, b = pal[off], pal[off + 1], pal[off + 2]
+            if r == g == b:
+                continue
+            key = (r, g, b)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                candidate_keys.append(key)
+
+        if lock is not None:
+            with lock:
+                resolved = {k: cache[k] for k in candidate_keys if k in cache}
         else:
+            resolved = {k: cache[k] for k in candidate_keys if k in cache}
+
+        computed: Dict[RGB, RGB] = {}
+        for key in candidate_keys:
+            if key in resolved:
+                continue
+            mapped = _recolor_rgb_in_band(key, resolved_body_lch, hue_band, ref_l)
+            resolved[key] = mapped
+            computed[key] = mapped
+
+        if computed:
+            if lock is not None:
+                with lock:
+                    cache.update(computed)
+            else:
+                cache.update(computed)
+
+        new_pal = list(pal)
+        changed = False
+        for idx in range(num_entries):
+            if idx < hist_len and hist[idx] == 0:
+                continue
+            off = idx * 3
+            r, g, b = pal[off], pal[off + 1], pal[off + 2]
+            if r == g == b:
+                continue
+            key = (r, g, b)
+            mapped = resolved[key]
+            if mapped != key:
+                new_pal[off], new_pal[off + 1], new_pal[off + 2] = mapped
+                changed = True
+
+        if changed:
+            q.putpalette(new_pal)
+            out = q.convert("RGB")
+            out.putalpha(alpha)
+            out.save(dst_path, format="PNG", compress_level=1)
+        elif src_path != dst_path:
             shutil.copy2(src_path, dst_path)
+
+
+def _format_remapped_token(token: str, mapped: RGB) -> str:
+    if token.startswith("#"):
+        return rgb_to_hex(mapped)
+    alpha_match = _RGBA_ALPHA_RE.match(token)
+    if alpha_match:
+        return f"rgba({mapped[0]}, {mapped[1]}, {mapped[2]}, {alpha_match.group(1)})"
+    return f"rgb({mapped[0]}, {mapped[1]}, {mapped[2]})"
+
+
+def _recolor_folder_svg(
+    src_path: Path,
+    dst_path: Path,
+    palette: Palette,
+    hue_band: Tuple[float, float] = _MINT_HUE_BAND,
+    ref_l: float = _MINT_REF_L,
+    cache: Optional[Dict[str, str]] = None,
+    lock: Optional[threading.Lock] = None,
+    *,
+    body_lch: Optional[Tuple[float, float, float]] = None,
+) -> None:
+    """Recolor folder hues in an SVG icon while preserving id=, href=, and url() references."""
+    content = src_path.read_text(encoding="utf-8", errors="ignore")
+    resolved_body_lch = (
+        body_lch if body_lch is not None else rgb_to_oklch(hex_to_rgb(palette.folder_body))
+    )
+    local_cache: Dict[str, str] = cache if cache is not None else {}
+
+    tokens = list(dict.fromkeys(m.group(1) for m in _SVG_COLOR_RE.finditer(content)))
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if not tokens:
+        if src_path != dst_path:
+            shutil.copy2(src_path, dst_path)
+        return
+
+    if lock is not None:
+        with lock:
+            resolved = {t: local_cache[t] for t in tokens if t in local_cache}
+    else:
+        resolved = {t: local_cache[t] for t in tokens if t in local_cache}
+
+    computed: Dict[str, str] = {}
+    for token in tokens:
+        if token in resolved:
+            continue
+        try:
+            rgb, _alpha = parse_color(token)
+        except ValueError:
+            resolved[token] = token
+            computed[token] = token
+            continue
+        mapped = _recolor_rgb_in_band(rgb, resolved_body_lch, hue_band, ref_l)
+        out_token = token if mapped == rgb else _format_remapped_token(token, mapped)
+        resolved[token] = out_token
+        computed[token] = out_token
+
+    if computed:
+        if lock is not None:
+            with lock:
+                local_cache.update(computed)
+        else:
+            local_cache.update(computed)
+
+    if not any(resolved[t] != t for t in tokens):
+        if src_path != dst_path:
+            shutil.copy2(src_path, dst_path)
+        return
+
+    updated = _SVG_COLOR_RE.sub(lambda m: resolved[m.group(1)], content)
+    dst_path.write_text(updated, encoding="utf-8")
 
 
 def _folder_svg(palette: Palette, symbol: str = "") -> str:
@@ -108,12 +605,33 @@ def _folder_svg(palette: Palette, symbol: str = "") -> str:
     )
 
 
-def _write_mint_index(stage_dir: Path, theme_name: str, subdirs: List[str], scalable: bool = False) -> None:
+def _write_mint_index(
+    stage_dir: Path,
+    theme_name: str,
+    subdirs: List[str],
+    scalable: bool = False,
+    base_name: str = "Mint-Y",
+) -> None:
+    effective_base = base_name or "Mint-Y"
+    if effective_base == "Mint-Y":
+        raw_inherits = ["Mint-Y", "Adwaita", "gnome", "hicolor"]
+    elif effective_base == "Mint-X" or effective_base.startswith("Mint-X-"):
+        raw_inherits = [effective_base, "Adwaita", "gnome", "hicolor"]
+    else:
+        raw_inherits = [effective_base, "Mint-Y", "Adwaita", "gnome", "hicolor"]
+
+    seen_inh: Set[str] = set()
+    inherits: List[str] = []
+    for item in raw_inherits:
+        if item and item not in seen_inh:
+            seen_inh.add(item)
+            inherits.append(item)
+
     lines = [
         "[Icon Theme]",
         f"Name={theme_name}",
-        "Comment=Pigmint dynamic folder icons inheriting Mint-Y",
-        "Inherits=Mint-Y,Adwaita,gnome,hicolor",
+        f"Comment=Pigmint dynamic folder icons inheriting {effective_base}",
+        f"Inherits={','.join(inherits)}",
         f"Directories={','.join(subdirs)}",
         "",
     ]
@@ -150,11 +668,13 @@ def _write_mint_index(stage_dir: Path, theme_name: str, subdirs: List[str], scal
 
 def apply_icons(ctx: TargetContext) -> TargetResult:
     """Build dual-slot Pigmint icon theme and set icon-theme gsettings."""
+    base_name, places_src = _resolve_icon_base(ctx)
     if ctx.dry_run:
+        source_label = base_name or "SVG fallback"
         return TargetResult(
             name="icons",
             status="applied",
-            message=f"Would generate {ctx.icon_theme_name} (folder {ctx.palette.folder_body})",
+            message=f"Would generate {ctx.icon_theme_name} from {source_label} (folder {ctx.palette.folder_body})",
         )
 
     icons_dir = ctx.paths.icons_dir
@@ -165,35 +685,123 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
-    mint_places = ctx.system_icons_dir / "Mint-Y" / "places"
-    cache: Dict[RGB, RGB] = {}
+    png_cache: Dict[RGB, RGB] = {}
+    svg_cache: Dict[str, str] = {}
     subdirs: List[str] = []
 
     try:
-        if mint_places.is_dir():
-            for size_dir in sorted(mint_places.iterdir()):
-                if not size_dir.is_dir():
-                    continue
-                rel_sub = f"places/{size_dir.name}"
-                out_sub = stage_dir / rel_sub
-                out_sub.mkdir(parents=True, exist_ok=True)
-                subdirs.append(rel_sub)
+        if base_name is not None and places_src is not None and places_src.is_dir():
+            hue_band, ref_l = _detect_folder_hue_band(base_name, places_src)
+            src_mtime_ns = places_src.stat().st_mtime_ns
+            icons_cache_dir = _cache_root(ctx) / "icons"
+            cache_key = _icon_cache_key(base_name, places_src, src_mtime_ns, ctx.palette, hue_band, ref_l)
+            cache_entry = icons_cache_dir / cache_key
 
-                # First pass: regular files; second pass: symlinks
+            cache_hit = False
+            if cache_entry.is_dir():
+                try:
+                    _materialize_tree(
+                        cache_entry,
+                        stage_dir,
+                        exclude_names=_EXCLUDED_ICON_CACHE_FILES,
+                        hardlink=True,
+                    )
+                    cache_hit = True
+                    try:
+                        os.utime(cache_entry, None)
+                        _evict_lru_cache(icons_cache_dir, _MAX_CACHED_ICONS, keep_name=cache_key)
+                    except OSError:
+                        pass
+                except OSError:
+                    if stage_dir.exists():
+                        shutil.rmtree(stage_dir, ignore_errors=True)
+                    stage_dir.mkdir(parents=True, exist_ok=True)
+                    cache_hit = False
+
+            if cache_hit:
+                places_dir = stage_dir / "places"
+                if places_dir.is_dir():
+                    subdirs = [f"places/{d.name}" for d in sorted(places_dir.iterdir()) if d.is_dir()]
+            else:
+                tasks: List[Tuple[str, Path, Path]] = []
                 symlinks: List[Tuple[Path, str]] = []
-                for entry in sorted(size_dir.iterdir()):
-                    dst = out_sub / entry.name
-                    if entry.is_symlink():
-                        symlinks.append((dst, os.readlink(entry)))
-                    elif entry.is_file() and entry.suffix.lower() == ".png" and size_dir.name != "symbolic":
-                        _recolor_folder_png(entry, dst, ctx.palette, cache)
-                    elif entry.is_file():
-                        shutil.copy2(entry, dst)
+                for size_dir in sorted(places_src.iterdir()):
+                    if not size_dir.is_dir():
+                        continue
+                    rel_sub = f"places/{size_dir.name}"
+                    out_sub = stage_dir / rel_sub
+                    out_sub.mkdir(parents=True, exist_ok=True)
+                    subdirs.append(rel_sub)
+
+                    is_symbolic_dir = size_dir.name == "symbolic"
+                    for entry in sorted(size_dir.iterdir()):
+                        dst = out_sub / entry.name
+                        if entry.is_symlink():
+                            symlinks.append((dst, os.readlink(entry)))
+                        elif entry.is_file():
+                            suffix = entry.suffix.lower()
+                            if (
+                                not is_symbolic_dir
+                                and suffix == ".png"
+                                and not entry.name.lower().endswith("-symbolic.png")
+                            ):
+                                tasks.append(("png", entry, dst))
+                            elif (
+                                not is_symbolic_dir
+                                and suffix == ".svg"
+                                and not entry.name.lower().endswith("-symbolic.svg")
+                            ):
+                                tasks.append(("svg", entry, dst))
+                            else:
+                                shutil.copy2(entry, dst)
+
+                if tasks:
+                    body_lch = rgb_to_oklch(hex_to_rgb(ctx.palette.folder_body))
+                    png_lock = threading.Lock()
+                    svg_lock = threading.Lock()
+                    max_workers = min(8, max(2, os.cpu_count() or 4))
+
+                    def _process_icon(task: Tuple[str, Path, Path]) -> None:
+                        kind, src_p, dst_p = task
+                        if kind == "png":
+                            _recolor_folder_png(
+                                src_p,
+                                dst_p,
+                                ctx.palette,
+                                png_cache,
+                                body_lch=body_lch,
+                                hue_band=hue_band,
+                                ref_l=ref_l,
+                                lock=png_lock,
+                            )
+                        else:
+                            _recolor_folder_svg(
+                                src_p,
+                                dst_p,
+                                ctx.palette,
+                                hue_band,
+                                ref_l,
+                                svg_cache,
+                                svg_lock,
+                                body_lch=body_lch,
+                            )
+
+                    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                        list(pool.map(_process_icon, tasks))
+
                 for dst, link_target in symlinks:
                     if not dst.exists() and not dst.is_symlink():
                         os.symlink(link_target, dst)
 
-            _write_mint_index(stage_dir, ctx.icon_theme_name, subdirs, scalable=False)
+                _save_tree_to_cache(
+                    stage_dir,
+                    icons_cache_dir,
+                    cache_key,
+                    exclude_names=_EXCLUDED_ICON_CACHE_FILES,
+                    max_entries=_MAX_CACHED_ICONS,
+                )
+
+            _write_mint_index(stage_dir, ctx.icon_theme_name, subdirs, scalable=False, base_name=base_name)
         else:
             out_sub = stage_dir / "scalable" / "places"
             out_sub.mkdir(parents=True, exist_ok=True)
@@ -201,7 +809,7 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
                 sym = "home" if "home" in name else "music" if "music" in name else "docs" if "doc" in name else ""
                 (out_sub / f"{name}.svg").write_text(_folder_svg(ctx.palette, sym), encoding="utf-8")
             subdirs = ["scalable/places"]
-            _write_mint_index(stage_dir, ctx.icon_theme_name, subdirs, scalable=True)
+            _write_mint_index(stage_dir, ctx.icon_theme_name, subdirs, scalable=True, base_name="Mint-Y")
 
         if target_dir.exists() or target_dir.is_symlink():
             if target_dir.is_symlink():
@@ -254,9 +862,10 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
             files_written=[str(target_dir)],
         )
 
+    source_label = base_name or "SVG fallback"
     return TargetResult(
         name="icons",
         status="applied",
-        message=f"Activated {ctx.icon_theme_name} (folder {ctx.palette.folder_body})",
+        message=f"Activated {ctx.icon_theme_name} from {source_label} (folder {ctx.palette.folder_body})",
         files_written=[str(target_dir)],
     )

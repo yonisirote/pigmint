@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from typing import Dict, List, Optional, Protocol, Set, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 
 class SettingsBackend(Protocol):
@@ -20,12 +20,59 @@ class SettingsBackend(Protocol):
 
 
 class GSettingsClient:
-    """Real subprocess wrapper around `gsettings` and `dconf`."""
+    """In-process Gio.Settings client with subprocess fallback to `gsettings` and `dconf`."""
 
     def __init__(self) -> None:
         self._schemas_cache: Optional[Set[str]] = None
+        self._schemas: Dict[str, Optional[Any]] = {}
+        self._settings: Dict[str, Any] = {}
+        self._gio_loaded = False
+        self._gio: Any = None
+        self._glib: Any = None
+        self._schema_source: Any = None
         self._gsettings_bin = shutil.which("gsettings")
         self._dconf_bin = shutil.which("dconf")
+
+    def _ensure_gio(self) -> bool:
+        if self._gio_loaded:
+            return self._gio is not None and self._schema_source is not None
+        self._gio_loaded = True
+        try:
+            import gi
+
+            try:
+                gi.require_version("Gio", "2.0")
+            except ValueError:
+                pass
+            from gi.repository import Gio, GLib
+
+            self._gio = Gio
+            self._glib = GLib
+            self._schema_source = Gio.SettingsSchemaSource.get_default()
+        except Exception:
+            self._gio = None
+            self._glib = None
+            self._schema_source = None
+        return self._gio is not None and self._schema_source is not None
+
+    def _lookup_schema(self, schema: str) -> Optional[Any]:
+        if not self._ensure_gio():
+            return None
+        if schema in self._schemas:
+            return self._schemas[schema]
+        try:
+            schema_obj = self._schema_source.lookup(schema, True)
+        except Exception:
+            schema_obj = None
+        self._schemas[schema] = schema_obj
+        return schema_obj
+
+    def _get_gio_settings(self, schema: str) -> Any:
+        settings = self._settings.get(schema)
+        if settings is None:
+            settings = self._gio.Settings.new(schema)
+            self._settings[schema] = settings
+        return settings
 
     def _run(self, args: List[str], input_text: Optional[str] = None) -> Tuple[int, str, str]:
         try:
@@ -42,6 +89,8 @@ class GSettingsClient:
             return 1, "", str(exc)
 
     def has_schema(self, schema: str) -> bool:
+        if self._lookup_schema(schema) is not None:
+            return True
         if not self._gsettings_bin:
             return False
         if self._schemas_cache is None:
@@ -53,17 +102,44 @@ class GSettingsClient:
         return schema in self._schemas_cache
 
     def get(self, schema: str, key: str) -> Optional[str]:
-        if not self.has_schema(schema):
+        schema_obj = self._lookup_schema(schema)
+        if schema_obj is not None:
+            try:
+                if schema_obj.has_key(key):
+                    settings = self._get_gio_settings(schema)
+                    variant = settings.get_value(key)
+                    if variant.get_type_string() == "s":
+                        return variant.get_string()
+                    return variant.print_(False)
+            except Exception:
+                pass
+        if not self.has_schema(schema) or not self._gsettings_bin:
             return None
-        rc, out, _ = self._run([self._gsettings_bin, "get", schema, key])  # type: ignore[list-item]
+        rc, out, _ = self._run([self._gsettings_bin, "get", schema, key])
         if rc != 0:
             return None
         return _strip_gsettings_quotes(out)
 
     def set(self, schema: str, key: str, value: str) -> bool:
-        if not self.has_schema(schema):
+        schema_obj = self._lookup_schema(schema)
+        if schema_obj is not None:
+            try:
+                if schema_obj.has_key(key):
+                    settings = self._get_gio_settings(schema)
+                    expected_type = schema_obj.get_key(key).get_value_type()
+                    if expected_type.dup_string() == "s":
+                        ok = bool(settings.set_string(key, value))
+                    else:
+                        variant = self._glib.Variant.parse(expected_type, value, None, None)
+                        ok = bool(settings.set_value(key, variant))
+                    if ok:
+                        self._gio.Settings.sync()
+                    return ok
+            except Exception:
+                pass
+        if not self.has_schema(schema) or not self._gsettings_bin:
             return False
-        rc, _, _ = self._run([self._gsettings_bin, "set", schema, key, value])  # type: ignore[list-item]
+        rc, _, _ = self._run([self._gsettings_bin, "set", schema, key, value])
         return rc == 0
 
     def dconf_read(self, path: str) -> Optional[str]:

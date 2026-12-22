@@ -9,7 +9,7 @@ Dynamic wallpaper-to-system theme engine for **Linux Mint (Cinnamon)**, inspired
   - Automatic dark/light detection and strict WCAG 2.1 contrast enforcement (`>= 7.0:1` body text, `>= 4.5:1` muted/UI/ANSI colors).
 - **Full Linux Mint Integration**:
   - **Cinnamon Shell, GTK2/GTK3/GTK4, Libadwaita/Libadapta, Metacity**: Monotonic generation theming (`Pigmint-1`, `Pigmint-2`, ...) via perceptual OKLab remapping of `Mint-Y` / `Mint-Y-Dark`, so panel, menu, Nemo, Xed, and Muffin titlebars live-reload cleanly without restarting Cinnamon.
-  - **Mint-Y Folder Icons**: Monotonic `Pigmint-Icons-<N>` inheriting `Mint-Y` while recoloring `places/` folder icons to harmonize with the wallpaper.
+  - **Folder Icons (`Mint-Y`, `Mint-L`, `Mint-X`, & custom themes)**: Monotonic `Pigmint-Icons-<N>` auto-detecting your active Mint icon family (or explicitly chosen via `--icon-base` / GUI `Icon Base`), recoloring both PNG and SVG `places/` folder icons with C-level quantized Pillow recoloring + LRU hardlink cache and dynamic `Inherits=`.
   - **Terminals**: **Ghostty** (`~/.config/ghostty/themes/pigmint` + marker-bounded `config.ghostty`/`config` auto-wiring + live `SIGUSR2` reload across standard & Flatpak installs), **GNOME Terminal** (single-batch `dconf load` profile theming without renaming your existing profile), **Kitty** (`include pigmint.conf` + live `SIGUSR1` reload), **Alacritty** (safe `alacritty.toml` `[general].import` wiring), plus Tilix, WezTerm, and optional opt-in PTY OSC broadcast (`osc_broadcast = true`).
   - **Xed Text Editor**: Generates GtkSourceView `pigmint.xml` and sets `org.x.editor.preferences.editor scheme`.
   - **Browsers**:
