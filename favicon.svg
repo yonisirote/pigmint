@@ -1,74 +1,149 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <!-- Deep obsidian-slate squircle backdrop -->
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#152028"/>
-      <stop offset="100%" stop-color="#0b1116"/>
+    <!-- Deep obsidian squircle base -->
+    <linearGradient id="bg" x1="18%" y1="0%" x2="82%" y2="100%">
+      <stop offset="0%" stop-color="#141c24"/>
+      <stop offset="55%" stop-color="#0c1118"/>
+      <stop offset="100%" stop-color="#06090e"/>
     </linearGradient>
 
-    <!-- Crisp inner prism rim -->
-    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.7"/>
-      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.35"/>
-      <stop offset="100%" stop-color="#fb7185" stop-opacity="0.65"/>
+    <!-- Tactile top glass highlight rim -->
+    <linearGradient id="glass-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.48"/>
+      <stop offset="38%" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="72%" stop-color="#38bdf8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#fb7185" stop-opacity="0.38"/>
     </linearGradient>
 
-    <!-- Soft ambient glow behind the leaf -->
-    <radialGradient id="glow" cx="50%" cy="50%" r="45%">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.30"/>
-      <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#0b1116" stop-opacity="0"/>
+    <!-- Dual ambient light pools behind the floating leaf -->
+    <radialGradient id="aura-mint" cx="38%" cy="40%" r="38%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#06b6d4" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#06090e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aura-coral" cx="66%" cy="66%" r="36%">
+      <stop offset="0%" stop-color="#fb7185" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#a855f7" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#06090e" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Clip path: bold stylized mint leaf / pigment droplet -->
+    <!-- Grounded drop shadow under the leaf -->
+    <filter id="leaf-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#020508" flood-opacity="0.70"/>
+    </filter>
+
+    <!-- Soft glow for the tapered midrib -->
+    <filter id="vein-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="1.5" flood-color="#051014" flood-opacity="0.35"/>
+    </filter>
+
+    <!-- Sculpted mint-leaf silhouette (organic S-curve tip & base) -->
     <clipPath id="leaf-clip">
-      <path d="M 14 49 C 11 27 23 11 51 12 C 52 38 39 53 18 51 C 15.6 50.8 14.2 50.1 14 49 Z"/>
+      <path d="M 27 96 C 21 63 32 34 62 23 C 77 18 93 18 103 20 C 105 42 99 67 84 84 C 69 101 47 104 31 99 C 28.5 98.2 27.3 97.3 27 96 Z"/>
     </clipPath>
 
-    <!-- Vibrant OKLCH-inspired pigment bands -->
-    <linearGradient id="mint-band" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4ade80"/>
-      <stop offset="60%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#059669"/>
+    <!-- Upper-left leaf half: luminous fresh mint -> seafoam -> electric cyan -->
+    <linearGradient id="half-mint" x1="15%" y1="15%" x2="88%" y2="85%">
+      <stop offset="0%" stop-color="#a7f3d0"/>
+      <stop offset="32%" stop-color="#34d399"/>
+      <stop offset="72%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#2563eb"/>
     </linearGradient>
 
-    <linearGradient id="cyan-band" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#3b82f6"/>
+    <!-- Lower-right leaf half: sunlit gold -> coral -> rose -> violet -->
+    <linearGradient id="half-pigment" x1="92%" y1="18%" x2="24%" y2="96%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="32%" stop-color="#fb923c"/>
+      <stop offset="62%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
     </linearGradient>
 
-    <linearGradient id="sunset-band" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fbbf24"/>
-      <stop offset="48%" stop-color="#fb7185"/>
-      <stop offset="100%" stop-color="#a855f7"/>
+    <!-- Liquid color bloom overlaying the fold for smooth prism transition -->
+    <radialGradient id="prism-bloom" cx="76%" cy="32%" r="58%">
+      <stop offset="0%" stop-color="#fef08a" stop-opacity="0.52"/>
+      <stop offset="38%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Soft curved top-edge specular gloss -->
+    <linearGradient id="leaf-gloss" x1="20%" y1="10%" x2="70%" y2="70%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.46"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Subtle inner shadow along the lower-right fold -->
+    <linearGradient id="fold-shade" x1="35%" y1="35%" x2="82%" y2="82%">
+      <stop offset="0%" stop-color="#090d14" stop-opacity="0.22"/>
+      <stop offset="35%" stop-color="#090d14" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#090d14" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Crisp luminous leaf rim stroke -->
+    <linearGradient id="leaf-rim" x1="15%" y1="15%" x2="90%" y2="90%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.65"/>
+      <stop offset="50%" stop-color="#e0f2fe" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#fda4af" stop-opacity="0.38"/>
+    </linearGradient>
+
+    <!-- Tapered midrib gradient -->
+    <linearGradient id="vein-grad" x1="18%" y1="84%" x2="78%" y2="26%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98"/>
+      <stop offset="70%" stop-color="#f8fafc" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.55"/>
     </linearGradient>
   </defs>
 
-  <!-- Crisp outer squircle (no bleeding halo on light themes) -->
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#bg)"/>
-  <rect x="2.2" y="2.2" width="59.6" height="59.6" rx="14.8" fill="url(#glow)" stroke="url(#rim)" stroke-width="1.8"/>
+  <!-- Tactile squircle container -->
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#bg)"/>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#aura-mint)"/>
+  <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#aura-coral)"/>
+  <rect x="3.5" y="3.5" width="121" height="121" rx="28.5" fill="none" stroke="url(#glass-rim)" stroke-width="2.2"/>
 
-  <!-- Leaf-droplet filled with layered pigment swatches -->
-  <g clip-path="url(#leaf-clip)">
-    <!-- Top band: vibrant mint emerald -->
-    <rect x="9" y="9" width="46" height="46" fill="url(#mint-band)"/>
+  <!-- Floating sculpted leaf with drop shadow -->
+  <g filter="url(#leaf-shadow)">
+    <g clip-path="url(#leaf-clip)">
+      <!-- Upper-left half: luminous mint-to-cyan -->
+      <rect x="16" y="12" width="96" height="98" fill="url(#half-mint)"/>
 
-    <!-- Mid wave: electric sky-cyan -->
-    <path d="M 9 35 C 24 26 37 22 55 13 L 55 55 L 9 55 Z" fill="url(#cyan-band)"/>
+      <!-- Lower-right half split along the organic S-curve midrib -->
+      <path d="M 24 102 C 44 82 64 60 103 20 L 114 20 L 114 114 L 24 114 Z" fill="url(#half-pigment)"/>
 
-    <!-- Bottom wave: warm amber -> coral -> violet -->
-    <path d="M 15 55 C 28 38 39 30 55 24 L 55 55 Z" fill="url(#sunset-band)"/>
+      <!-- Subtle fold depth shadow along the lower-right side of the midrib -->
+      <path d="M 24 102 C 44 82 64 60 103 20 L 112 34 C 76 68 56 88 32 108 Z" fill="url(#fold-shade)"/>
+
+      <!-- Smooth prismatic light bloom unifying both halves -->
+      <rect x="16" y="12" width="96" height="98" fill="url(#prism-bloom)"/>
+
+      <!-- Silky top-left specular crescent -->
+      <path d="M 26 70 C 26 42 46 24 94 22 C 74 34 52 50 32 76 Z" fill="url(#leaf-gloss)"/>
+    </g>
+
+    <!-- Crisp glass edge highlight on the leaf contour -->
+    <path d="M 27 96 C 21 63 32 34 62 23 C 77 18 93 18 103 20 C 105 42 99 67 84 84 C 69 101 47 104 31 99 C 28.5 98.2 27.3 97.3 27 96 Z"
+          fill="none" stroke="url(#leaf-rim)" stroke-width="1.8"/>
+
+    <!-- Tapered organic stem + central midrib + delicate curved lateral veins -->
+    <g filter="url(#vein-glow)">
+      <!-- Tapered central rib (thick smooth stem -> fine tip) -->
+      <path d="M 20.5 103.5 C 22.5 105.5 25.2 105.3 27.0 103.4 C 44.5 85.0 64.5 63.5 89.2 35.6 C 89.8 34.9 89.0 34.0 88.2 34.6 C 62.0 59.8 41.2 80.5 22.2 98.2 C 19.6 100.6 18.8 101.8 20.5 103.5 Z"
+            fill="url(#vein-grad)"/>
+
+      <!-- Upper-left curved botanical vein 1 -->
+      <path d="M 43.0 80.2 C 39.2 71.2 39.0 61.5 41.8 52.5 C 42.1 51.5 43.6 51.8 43.6 52.9 C 43.2 61.2 44.6 69.2 47.4 76.2 Z"
+            fill="#ffffff" fill-opacity="0.88"/>
+
+      <!-- Upper-left curved botanical vein 2 -->
+      <path d="M 59.5 63.2 C 56.8 55.6 57.2 47.8 60.4 40.4 C 60.8 39.5 62.2 39.9 62.1 41.0 C 61.4 47.8 62.0 54.4 63.8 59.6 Z"
+            fill="#ffffff" fill-opacity="0.82"/>
+
+      <!-- Lower-right curved botanical vein 1 -->
+      <path d="M 46.5 82.6 C 55.8 83.2 65.4 81.2 73.6 76.5 C 74.5 76.0 73.8 74.5 72.7 74.9 C 64.8 77.6 56.6 78.2 49.4 77.4 Z"
+            fill="#ffffff" fill-opacity="0.86"/>
+
+      <!-- Lower-right curved botanical vein 2 -->
+      <path d="M 63.2 65.4 C 71.2 65.6 79.0 63.6 85.4 59.4 C 86.2 58.9 85.5 57.5 84.5 57.9 C 78.2 60.4 71.8 61.0 66.0 60.6 Z"
+            fill="#ffffff" fill-opacity="0.80"/>
+    </g>
   </g>
-
-  <!-- Subtle leaf edge highlight -->
-  <path d="M 14 49 C 11 27 23 11 51 12 C 52 38 39 53 18 51 C 15.6 50.8 14.2 50.1 14 49 Z"
-        fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.2"/>
-
-  <!-- Crisp mint leaf stem & veins -->
-  <path d="M 11.5 52.5 C 20 44 29 35 42.5 21.5"
-        fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/>
-  <path d="M 23.5 40.5 L 22.5 30.5"
-        fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-opacity="0.95"/>
-  <path d="M 32.5 31.5 L 41.5 30.5"
-        fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-opacity="0.95"/>
 </svg>
