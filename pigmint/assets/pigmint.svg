@@ -7,12 +7,13 @@
       <stop offset="100%" stop-color="#06090e"/>
     </linearGradient>
 
-    <!-- Tactile top glass highlight rim -->
+    <!-- Vibrant prismatic colorful edge rim -->
     <linearGradient id="glass-rim" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#6ee7b7" stop-opacity="0.48"/>
-      <stop offset="38%" stop-color="#ffffff" stop-opacity="0.12"/>
-      <stop offset="72%" stop-color="#38bdf8" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#fb7185" stop-opacity="0.38"/>
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.95"/>
+      <stop offset="30%" stop-color="#38bdf8" stop-opacity="0.88"/>
+      <stop offset="58%" stop-color="#fbbf24" stop-opacity="0.82"/>
+      <stop offset="80%" stop-color="#fb7185" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0.95"/>
     </linearGradient>
 
     <!-- Dual ambient light pools behind the floating leaf -->
@@ -94,11 +95,11 @@
     </linearGradient>
   </defs>
 
-  <!-- Tactile squircle container -->
+  <!-- Tactile squircle container with vibrant prismatic edge -->
   <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#bg)"/>
   <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#aura-mint)"/>
   <rect x="2" y="2" width="124" height="124" rx="30" fill="url(#aura-coral)"/>
-  <rect x="3.5" y="3.5" width="121" height="121" rx="28.5" fill="none" stroke="url(#glass-rim)" stroke-width="2.2"/>
+  <rect x="3.5" y="3.5" width="121" height="121" rx="28.5" fill="none" stroke="url(#glass-rim)" stroke-width="3.4"/>
 
   <!-- Floating sculpted leaf with drop shadow -->
   <g filter="url(#leaf-shadow)">
