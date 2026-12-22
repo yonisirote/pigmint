@@ -33,7 +33,11 @@ def _ansi_swatch(hex_color: str, label: str = "   ") -> str:
 
 def _print_palette_preview(palette: Palette) -> None:
     print(f"Wallpaper : {palette.wallpaper}")
-    print(f"Mode      : {palette.mode}  |  Extract: {palette.extract_mode}  |  Tint: {palette.surface_tint:.2f}  |  Sat: {palette.saturation:.2f}")
+    print(
+        f"Mode      : {palette.mode}  |  Extract: {palette.extract_mode}  |  "
+        f"Tint: {palette.surface_tint:.2f}  |  Sat: {palette.saturation:.2f}  |  "
+        f"Hue: {palette.hue_shift:+.0f}°"
+    )
     print(f"Contrast  : fg/bg {palette.fg_bg_contrast:.2f}:1  |  on-accent/accent {palette.on_accent_contrast:.2f}:1")
     print()
     core = [
@@ -56,6 +60,32 @@ def _print_palette_preview(palette: Palette) -> None:
     print(row2)
 
 
+def _print_apply_report(report: object, as_json: bool) -> int:
+    """Print an ApplyReport as JSON or human-readable table and return exit code."""
+    if as_json:
+        payload = {
+            "ok": report.ok,  # type: ignore[attr-defined]
+            "theme_name": report.theme_name,  # type: ignore[attr-defined]
+            "icon_theme_name": report.icon_theme_name,  # type: ignore[attr-defined]
+            "mode": report.palette.mode,  # type: ignore[attr-defined]
+            "accent": report.palette.accent,  # type: ignore[attr-defined]
+            "results": [
+                {"name": r.name, "status": r.status, "message": r.message}
+                for r in report.results  # type: ignore[attr-defined]
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"Pigmint applied {report.theme_name} ({report.palette.mode}, "  # type: ignore[attr-defined]
+            f"accent {report.palette.accent}, fg/bg {report.palette.fg_bg_contrast:.1f}:1)"  # type: ignore[attr-defined]
+        )
+        for r in report.results:  # type: ignore[attr-defined]
+            tag = {"applied": "OK", "skipped": "SKIP", "failed": "ERR"}[r.status]
+            print(f"  [{tag:<4}] {r.name:<13} {r.message}")
+    return 0 if report.ok else 1  # type: ignore[attr-defined]
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pigmint",
@@ -71,12 +101,34 @@ def _build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--extract", choices=EXTRACT_MODES, default=None)
     p_apply.add_argument("--tint", type=float, default=None, help="Surface tint strength 0.0..1.0")
     p_apply.add_argument("--saturation", type=float, default=None, help="Chroma scale 0.2..1.8")
+    p_apply.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
     p_apply.add_argument("--accent", default=None, help="Override accent hex color (e.g. #ff6633)")
     p_apply.add_argument("--no-wallpaper", action="store_true", help="Do not modify desktop picture-uri")
     p_apply.add_argument("--only", nargs="+", choices=tuple(DEFAULT_TARGETS.keys()), help="Only run named targets")
     p_apply.add_argument("--skip", nargs="+", choices=tuple(DEFAULT_TARGETS.keys()), help="Skip named targets")
     p_apply.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
     p_apply.add_argument("--json", action="store_true", help="Print JSON summary")
+
+    # next / random
+    for cmd_name, cmd_help in (
+        ("next", "Cycle to the next wallpaper and apply its theme"),
+        ("random", "Pick a random wallpaper different from current and apply its theme"),
+    ):
+        p_cyc = sub.add_parser(cmd_name, help=cmd_help)
+        p_cyc.add_argument("--mode", choices=("auto", "dark", "light"), default=None)
+        p_cyc.add_argument("--extract", choices=EXTRACT_MODES, default=None)
+        p_cyc.add_argument("--tint", type=float, default=None, help="Surface tint strength 0.0..1.0")
+        p_cyc.add_argument("--saturation", type=float, default=None, help="Chroma scale 0.2..1.8")
+        p_cyc.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
+        p_cyc.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
+        p_cyc.add_argument("--json", action="store_true", help="Print JSON summary")
+
+    # import-omarchy
+    p_imp = sub.add_parser("import-omarchy", help="Import an upstream Omarchy theme directory or colors.toml")
+    p_imp.add_argument("path", help="Path to Omarchy theme directory or colors.toml file")
+    p_imp.add_argument("--no-wallpaper", action="store_true", help="Do not modify desktop picture-uri")
+    p_imp.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
+    p_imp.add_argument("--json", action="store_true", help="Print JSON summary")
 
     # watch
     p_watch = sub.add_parser("watch", help="Watch Cinnamon wallpaper changes and auto-apply")
@@ -92,6 +144,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prev.add_argument("--extract", choices=EXTRACT_MODES, default="auto")
     p_prev.add_argument("--tint", type=float, default=0.45)
     p_prev.add_argument("--saturation", type=float, default=1.0)
+    p_prev.add_argument("--hue-shift", type=float, default=0.0, help="Hue rotation in degrees (-180..180)")
     p_prev.add_argument("--accent", default=None)
     p_prev.add_argument("--json", action="store_true")
 
@@ -106,11 +159,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("history", help="Show recent applied wallpaper themes")
     sub.add_parser("undo", help="Revert to the previously applied theme")
 
-    # save / load / list
+    # save / load / delete / list
     p_save = sub.add_parser("save", help="Save active theme under a custom name")
     p_save.add_argument("name")
     p_load = sub.add_parser("load", help="Re-apply a saved theme")
     p_load.add_argument("name")
+    p_del = sub.add_parser("delete", help="Delete a saved theme")
+    p_del.add_argument("name")
     sub.add_parser("list", help="List saved themes")
 
     # reset
@@ -124,6 +179,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--extract", choices=EXTRACT_MODES, default="auto")
     p_exp.add_argument("--tint", type=float, default=0.45)
     p_exp.add_argument("--saturation", type=float, default=1.0)
+    p_exp.add_argument("--hue-shift", type=float, default=0.0, help="Hue rotation in degrees (-180..180)")
     p_exp.add_argument("--accent", default=None, help="Override accent hex color (e.g. #ff6633)")
 
     return parser
@@ -163,12 +219,14 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "preview":
         tint = _validate_range("--tint", args.tint, 0.0, 1.0)
         saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
+        hue_shift = _validate_range("--hue-shift", args.hue_shift, -180.0, 180.0)
         pal = engine.extract(
             args.wallpaper,
             mode=args.mode,
             extract_mode=args.extract,
             surface_tint=tint,
             saturation=saturation,
+            hue_shift=hue_shift,
             accent_override=args.accent,
         )
         if args.json:
@@ -180,40 +238,44 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "apply":
         tint = _validate_range("--tint", args.tint, 0.0, 1.0)
         saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
+        hue_shift = _validate_range("--hue-shift", args.hue_shift, -180.0, 180.0)
         report = engine.apply(
             wallpaper=args.wallpaper,
             mode=args.mode,
             extract_mode=args.extract,
             surface_tint=tint,
             saturation=saturation,
+            hue_shift=hue_shift,
             accent_override=args.accent,
             set_wallpaper=not args.no_wallpaper,
             only_targets=args.only,
             skip_targets=args.skip,
             dry_run=args.dry_run,
         )
-        if args.json:
-            payload = {
-                "ok": report.ok,
-                "theme_name": report.theme_name,
-                "icon_theme_name": report.icon_theme_name,
-                "mode": report.palette.mode,
-                "accent": report.palette.accent,
-                "results": [
-                    {"name": r.name, "status": r.status, "message": r.message}
-                    for r in report.results
-                ],
-            }
-            print(json.dumps(payload, indent=2))
-        else:
-            print(
-                f"Pigmint applied {report.theme_name} ({report.palette.mode}, "
-                f"accent {report.palette.accent}, fg/bg {report.palette.fg_bg_contrast:.1f}:1)"
-            )
-            for r in report.results:
-                tag = {"applied": "OK", "skipped": "SKIP", "failed": "ERR"}[r.status]
-                print(f"  [{tag:<4}] {r.name:<13} {r.message}")
-        return 0 if report.ok else 1
+        return _print_apply_report(report, args.json)
+
+    if args.command in ("next", "random"):
+        tint = _validate_range("--tint", args.tint, 0.0, 1.0)
+        saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
+        hue_shift = _validate_range("--hue-shift", args.hue_shift, -180.0, 180.0)
+        report = engine.cycle_wallpaper(
+            random_pick=(args.command == "random"),
+            mode=args.mode,
+            extract_mode=args.extract,
+            surface_tint=tint,
+            saturation=saturation,
+            hue_shift=hue_shift,
+            dry_run=args.dry_run,
+        )
+        return _print_apply_report(report, args.json)
+
+    if args.command == "import-omarchy":
+        report = engine.import_omarchy(
+            args.path,
+            set_wallpaper=not args.no_wallpaper,
+            dry_run=args.dry_run,
+        )
+        return _print_apply_report(report, args.json)
 
     if args.command == "watch":
         debounce = args.debounce if args.debounce is not None else config.watch_debounce_ms
@@ -274,6 +336,13 @@ def _run(args: argparse.Namespace) -> int:
         print(f"Loaded saved theme '{args.name}' ({report.theme_name}) - {status}")
         return 0 if report.ok else 1
 
+    if args.command == "delete":
+        if not engine.delete_theme(args.name):
+            print(f"Error: saved theme '{args.name}' not found.", file=sys.stderr)
+            return 1
+        print(f"Deleted saved theme '{args.name}'")
+        return 0
+
     if args.command == "list":
         saved = engine.list_saved_themes()
         if not saved:
@@ -302,6 +371,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "export":
         tint = _validate_range("--tint", args.tint, 0.0, 1.0)
         saturation = _validate_range("--saturation", args.saturation, 0.2, 1.8)
+        hue_shift = _validate_range("--hue-shift", args.hue_shift, -180.0, 180.0)
         out_dir = Path(args.out).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         pal = engine.extract(
@@ -310,6 +380,7 @@ def _run(args: argparse.Namespace) -> int:
             extract_mode=args.extract,
             surface_tint=tint,
             saturation=saturation,
+            hue_shift=hue_shift,
             accent_override=args.accent,
         )
         colors_text = render_named_template("colors.toml.tpl", pal, paths.user_templates_dir)

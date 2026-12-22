@@ -10,14 +10,14 @@ Dynamic wallpaper-to-system theme engine for **Linux Mint (Cinnamon)**, inspired
 - **Full Linux Mint Integration**:
   - **Cinnamon Shell, GTK2/GTK3/GTK4, Libadwaita/Libadapta, Metacity**: Monotonic generation theming (`Pigmint-1`, `Pigmint-2`, ...) via perceptual OKLab remapping of `Mint-Y` / `Mint-Y-Dark`, so panel, menu, Nemo, Xed, and Muffin titlebars live-reload cleanly without restarting Cinnamon.
   - **Mint-Y Folder Icons**: Monotonic `Pigmint-Icons-<N>` inheriting `Mint-Y` while recoloring `places/` folder icons to harmonize with the wallpaper.
-  - **Terminals**: **Ghostty** (`~/.config/ghostty/themes/pigmint` + marker-bounded `config.ghostty`/`config` auto-wiring + live `SIGUSR2` reload across standard & Flatpak installs), **GNOME Terminal** (`dconf` profile color theming without renaming your existing profile), optional opt-in PTY OSC broadcast (`osc_broadcast = true` in `config.toml`), plus Kitty, Alacritty, Tilix, and WezTerm configs.
+  - **Terminals**: **Ghostty** (`~/.config/ghostty/themes/pigmint` + marker-bounded `config.ghostty`/`config` auto-wiring + live `SIGUSR2` reload across standard & Flatpak installs), **GNOME Terminal** (single-batch `dconf load` profile theming without renaming your existing profile), **Kitty** (`include pigmint.conf` + live `SIGUSR1` reload), **Alacritty** (safe `alacritty.toml` `[general].import` wiring), plus Tilix, WezTerm, and optional opt-in PTY OSC broadcast (`osc_broadcast = true`).
   - **Xed Text Editor**: Generates GtkSourceView `pigmint.xml` and sets `org.x.editor.preferences.editor scheme`.
   - **Browsers**:
-    - **Helium / Chromium / Chrome / Brave / Edge**: Managed policy JSON (`BrowserThemeColor` + `BrowserColorScheme`), unpacked theme extension (`~/.local/share/pigmint/chromium-theme`), and atomic user-space `Preferences` (`user_color2` / `color_variant2` / `color_scheme2`) across `net.imput.helium`, Flatpak Helium, `chromium`, `google-chrome`, and `BraveSoftware` (skipped safely while browser lock is alive).
+    - **Helium / Chromium / Chrome / Brave / Edge**: Managed policy JSON (`BrowserThemeColor` + `BrowserColorScheme`) with live `--refresh-platform-policy --no-startup-window` reload (including AppImage & Flatpak), unpacked theme extension (`~/.local/share/pigmint/chromium-theme`), and atomic user-space `Preferences` (`user_color2` / `color_variant2` / `color_scheme2`).
     - **Firefox**: Marker-bounded `user.js`, `pigmint-chrome.css`, `pigmint-content.css` across standard & Flatpak profiles.
-  - **Apps & Custom Templates**: VS Code / VSCodium (`_watch: true` extension with comment-preserving JSONC updates that never overwrite malformed `settings.json`), `btop`, `qt5ct`/`qt6ct`, Neovim, custom `~/.config/pigmint/templates/*.tpl` (`# pigmint-output: <path>`), and `~/.config/pigmint/hooks.d/*` (executed after all targets finish).
-- **Automatic Wallpaper Watcher** (`pigmint watch`): Singleton-locked `gsettings monitor` daemon that ignores non-image URIs (e.g. XML slideshows), reloads `config.toml` live, respects manual CLI/GUI applies, and never re-applies after `pigmint reset`.
-- **Native GTK3 Studio GUI** (`pigmint gui` / `pigmint-gui`).
+  - **Apps, Editors & Omarchy Themes**: **VS Code / VSCodium** (`_watch: true` extension with comment-preserving JSONC updates), **Zed** (native `themes/pigmint.json` + comment-preserving `settings.json`), **Obsidian** (auto-discovered vault `.obsidian/snippets/pigmint.css`), **btop** (wired in `btop.conf` + live `SIGUSR2` reload), **qt5ct / qt6ct** (auto-activated under `[Appearance]`), **Neovim**, custom `~/.config/pigmint/templates/*.tpl` (`# pigmint-output: <path>`), `~/.config/pigmint/hooks.d/*`, and direct import of community **Omarchy** theme folders (`pigmint import-omarchy`).
+- **Automatic Wallpaper Watcher & Cycling**: `pigmint watch` auto-rethemes on Cinnamon wallpaper changes; `pigmint next` and `pigmint random` cycle wallpapers (ideal for Cinnamon keyboard shortcuts).
+- **Native GTK3 Studio GUI** (`pigmint gui` / `pigmint-gui`): Live OKLab palette preview, Hue Shift / Surface Tint / Saturation sliders, click-to-copy & right-click-to-set-accent swatches, Shuffle wallpaper, Saved Themes (`Save`/`Load`/`Delete`), and keyboard shortcuts (`Ctrl+O`, `Ctrl+R`, `Ctrl+S`, `Ctrl+Z`, `Ctrl+Enter`).
 - **Safe One-Command Restore** (`pigmint reset`): Restores pre-Pigmint GSettings, GNOME Terminal, VS Code, and Helium/Chromium snapshots, clears managed browser policies, removes marker blocks & generated themes, and preserves `backup.json` if any GSettings restore fails.
 
 ## Installation on Linux Mint
@@ -36,8 +36,15 @@ Dynamic wallpaper-to-system theme engine for **Linux Mint (Cinnamon)**, inspired
 # Preview extracted palette in terminal
 pigmint preview /path/to/wallpaper.jpg
 
-# Apply wallpaper & generate full Mint theme
-pigmint apply /path/to/wallpaper.jpg --extract vibrant --tint 0.45
+# Apply wallpaper & generate full Mint theme (with optional hue shift)
+pigmint apply /path/to/wallpaper.jpg --extract vibrant --tint 0.45 --hue-shift 15
+
+# Cycle wallpapers (bind to a Cinnamon shortcut like Super+Shift+W)
+pigmint next
+pigmint random
+
+# Import and apply any community Omarchy theme folder or colors.toml
+pigmint import-omarchy /path/to/omarchy-theme-dir
 
 # Keep current wallpaper, apply theme only
 pigmint apply /path/to/wallpaper.jpg --no-wallpaper

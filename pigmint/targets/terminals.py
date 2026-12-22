@@ -9,6 +9,11 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (Linux Mint 21)
+    import tomli as tomllib  # type: ignore[no-redef]
+
 from pigmint.gsettings import SettingsBackend
 from pigmint.palette import Palette
 from pigmint.targets.base import (
@@ -20,11 +25,15 @@ from pigmint.targets.base import (
 )
 from pigmint.templates import render_named_template
 
-_GHOSTTY_START = "# >>> PIGMINT START >>>"
-_GHOSTTY_END = "# <<< PIGMINT END <<<"
+_MARKER_START = "# >>> PIGMINT START >>>"
+_MARKER_END = "# <<< PIGMINT END <<<"
+_GHOSTTY_START = _MARKER_START
+_GHOSTTY_END = _MARKER_END
 
 _DEFAULT_GNOME_TERM_UUID = "b1dcc9dd-5262-4d8d-a863-c897e6d979b9"
 _UUID_RE = re.compile(r"[0-9a-fA-F-]{36}")
+_TOML_SECTION_RE = re.compile(r"^\[[^\]]+\]", re.MULTILINE)
+_TOML_GENERAL_RE = re.compile(r"^\[general\][ \t]*(?:#.*)?$", re.MULTILINE)
 
 
 def build_osc_sequences(palette: Palette) -> str:
@@ -117,20 +126,173 @@ def _configure_gnome_terminal(ctx: TargetContext) -> str:
     base = f"/org/gnome/terminal/legacy/profiles:/:{target_uuid}/"
     pal_list = ", ".join(f"'{getattr(p, f'color{i}')}'" for i in range(16))
 
-    # Only name the profile if Pigmint created it; never rename the user's existing profile
+    # Batch all profile keys in a single `dconf load` call instead of 10-11 subprocesses.
+    # Only name the profile if Pigmint created it; never rename the user's existing profile.
+    dconf_lines = ["[/]"]
     if created_new:
-        g.dconf_write(f"{base}visible-name", "'Pigmint'")
-    g.dconf_write(f"{base}use-theme-colors", "false")
-    g.dconf_write(f"{base}background-color", f"'{p.background}'")
-    g.dconf_write(f"{base}foreground-color", f"'{p.foreground}'")
-    g.dconf_write(f"{base}cursor-colors-set", "true")
-    g.dconf_write(f"{base}cursor-background-color", f"'{p.cursor}'")
-    g.dconf_write(f"{base}cursor-foreground-color", f"'{p.background}'")
-    g.dconf_write(f"{base}highlight-colors-set", "true")
-    g.dconf_write(f"{base}highlight-background-color", f"'{p.selection_background}'")
-    g.dconf_write(f"{base}highlight-foreground-color", f"'{p.selection_foreground}'")
-    g.dconf_write(f"{base}palette", f"[{pal_list}]")
+        dconf_lines.append("visible-name='Pigmint'")
+    dconf_lines.extend(
+        [
+            "use-theme-colors=false",
+            f"background-color='{p.background}'",
+            f"foreground-color='{p.foreground}'",
+            "cursor-colors-set=true",
+            f"cursor-background-color='{p.cursor}'",
+            f"cursor-foreground-color='{p.background}'",
+            "highlight-colors-set=true",
+            f"highlight-background-color='{p.selection_background}'",
+            f"highlight-foreground-color='{p.selection_foreground}'",
+            f"palette=[{pal_list}]",
+        ]
+    )
+    g.dconf_load(base, "\n".join(dconf_lines) + "\n")
     return f"gnome-terminal:{target_uuid}"
+
+
+def _alacritty_import_value(app_dest: Path, home: Optional[Path]) -> str:
+    if home is not None and app_dest == home / ".config" / "alacritty" / "pigmint.toml":
+        return "~/.config/alacritty/pigmint.toml"
+    return app_dest.as_posix()
+
+
+def _parse_toml_dict(text: str) -> Optional[dict]:
+    try:
+        parsed = tomllib.loads(text)
+        return parsed if isinstance(parsed, dict) else None
+    except (tomllib.TOMLDecodeError, ValueError):
+        return None
+
+
+def _find_general_section_span(text: str) -> Optional[Tuple[int, int, int]]:
+    """Return (header_start, header_end, section_end) for `[general]`, or None."""
+    match = _TOML_GENERAL_RE.search(text)
+    if not match:
+        return None
+    header_start = match.start()
+    nl = text.find("\n", match.end())
+    header_end = len(text) if nl == -1 else nl + 1
+    next_sec = _TOML_SECTION_RE.search(text, header_end)
+    section_end = next_sec.start() if next_sec else len(text)
+    return header_start, header_end, section_end
+
+
+def _wire_alacritty_import(cfg_path: Path, import_value: str) -> bool:
+    """Safely wire `import_value` into Alacritty's `[general].import` without breaking TOML."""
+    if not cfg_path.is_file():
+        return False
+    raw = cfg_path.read_text(encoding="utf-8")
+    parsed = _parse_toml_dict(raw)
+    if parsed is None:
+        return False
+
+    general = parsed.get("general")
+    if isinstance(general, dict):
+        imports = general.get("import")
+        if isinstance(imports, list) and import_value in imports:
+            return False
+
+    span = _find_general_section_span(raw)
+    if span is None:
+        # No [general] table exists: safe to append a marked block.
+        candidate_block = f'[general]\nimport = ["{import_value}"]'
+        sep = "\n" if raw and not raw.endswith("\n") else ""
+        preview = f"{raw}{sep}{_MARKER_START}\n{candidate_block}\n{_MARKER_END}\n"
+        if _parse_toml_dict(preview) is None:
+            return False
+        upsert_marked_block(
+            cfg_path,
+            candidate_block,
+            start_marker=_MARKER_START,
+            end_marker=_MARKER_END,
+        )
+        return True
+
+    _, header_end, section_end = span
+    body = raw[header_end:section_end]
+    import_match = re.search(
+        r"^([ \t]*import[ \t]*=[ \t]*\[)(.*?)(\])",
+        body,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if import_match:
+        inner = import_match.group(2)
+        entry = f'"{import_value}"'
+        if inner.strip() == "":
+            new_inner = entry
+        elif inner.rstrip().endswith(","):
+            new_inner = f"{inner.rstrip()} {entry}"
+        elif "\n" in inner:
+            leading_ws = re.match(r"^[ \t]*", inner.splitlines()[-1])
+            indent = leading_ws.group(0) if leading_ws else ""
+            new_inner = f"{inner.rstrip()},\n{indent}{entry}\n"
+        else:
+            new_inner = f"{inner.rstrip()}, {entry}"
+        updated_body = (
+            body[: import_match.start(2)]
+            + new_inner
+            + body[import_match.end(2) :]
+        )
+        updated = raw[:header_end] + updated_body + raw[section_end:]
+    else:
+        entry_line = f'import = ["{import_value}"]\n'
+        prefix = "" if (header_end == len(raw) or raw[:header_end].endswith("\n")) else "\n"
+        updated = raw[:header_end] + prefix + entry_line + raw[header_end:]
+
+    if _parse_toml_dict(updated) is None:
+        return False
+    atomic_write_text(cfg_path, updated)
+    return True
+
+
+def _unwire_alacritty_import(cfg_path: Path, import_values: Tuple[str, ...]) -> bool:
+    """Remove Pigmint's import entry from `alacritty.toml` cleanly without breaking TOML."""
+    if not cfg_path.is_file():
+        return False
+    if remove_marked_block(cfg_path, start_marker=_MARKER_START, end_marker=_MARKER_END):
+        return True
+
+    raw = cfg_path.read_text(encoding="utf-8")
+    parsed = _parse_toml_dict(raw)
+    if parsed is None:
+        return False
+    general = parsed.get("general")
+    if not isinstance(general, dict):
+        return False
+    imports = general.get("import")
+    if not isinstance(imports, list):
+        return False
+    matched_vals = [v for v in imports if isinstance(v, str) and v in import_values]
+    if not matched_vals:
+        return False
+
+    span = _find_general_section_span(raw)
+    if span is None:
+        return False
+    _, header_end, section_end = span
+    body = raw[header_end:section_end]
+    import_match = re.search(
+        r"^([ \t]*import[ \t]*=[ \t]*\[)(.*?)(\][ \t]*(?:#.*)?\r?\n?)",
+        body,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    if not import_match:
+        return False
+
+    remaining = [v for v in imports if v not in matched_vals]
+    if not remaining:
+        updated_body = body[: import_match.start()] + body[import_match.end() :]
+    else:
+        rendered_items = ", ".join(f'"{v}"' for v in remaining)
+        updated_body = (
+            body[: import_match.start(2)]
+            + rendered_items
+            + body[import_match.end(2) :]
+        )
+    updated = raw[:header_end] + updated_body + raw[section_end:]
+    if _parse_toml_dict(updated) is None:
+        return False
+    atomic_write_text(cfg_path, updated)
+    return True
 
 
 def apply_terminals(ctx: TargetContext) -> TargetResult:
@@ -174,6 +336,8 @@ def apply_terminals(ctx: TargetContext) -> TargetResult:
         ("wezterm", "wezterm.toml.tpl", "wezterm.toml", xdg_config / "wezterm" / "colors" / "pigmint.toml"),
     ]
     ghostty_updated = False
+    kitty_updated = False
+    alacritty_updated = False
     for binary, tpl_name, state_name, app_dest in term_specs:
         rendered = render_named_template(tpl_name, ctx.palette, user_templates_dir=ctx.paths.user_templates_dir)
         state_file = ctx.paths.current_dir / state_name
@@ -209,18 +373,48 @@ def apply_terminals(ctx: TargetContext) -> TargetResult:
                     )
                     written.append(str(cfg_main))
                 ghostty_updated = True
+        elif binary == "kitty":
+            if shutil.which("kitty") or (xdg_config / "kitty").exists():
+                atomic_write_text(app_dest, rendered)
+                written.append(str(app_dest))
+                kitty_cfg = xdg_config / "kitty" / "kitty.conf"
+                if kitty_cfg.is_file() or (xdg_config / "kitty").is_dir():
+                    upsert_marked_block(
+                        kitty_cfg,
+                        "include pigmint.conf",
+                        start_marker=_MARKER_START,
+                        end_marker=_MARKER_END,
+                    )
+                    written.append(str(kitty_cfg))
+                kitty_updated = True
+        elif binary == "alacritty":
+            alacritty_cfg = xdg_config / "alacritty" / "alacritty.toml"
+            if shutil.which("alacritty") or app_dest.parent.exists():
+                atomic_write_text(app_dest, rendered)
+                written.append(str(app_dest))
+                if alacritty_cfg.is_file():
+                    import_val = _alacritty_import_value(app_dest, ctx.paths.home)
+                    if _wire_alacritty_import(alacritty_cfg, import_val):
+                        written.append(str(alacritty_cfg))
+                    alacritty_updated = True
         elif shutil.which(binary) or app_dest.parent.exists():
             atomic_write_text(app_dest, rendered)
             written.append(str(app_dest))
 
     if ghostty_updated:
         _reload_running_ghostty()
+    if kitty_updated:
+        _reload_running_kitty()
 
     notes = [gt_status]
     if pty_count:
         notes.append(f"{pty_count} PTY(s) updated")
     if ghostty_updated:
         notes.append("Ghostty themed")
+    if kitty_updated:
+        notes.append("Kitty themed")
+    if alacritty_updated:
+        notes.append("Alacritty themed")
 
     return TargetResult(
         name="terminals",
@@ -235,6 +429,13 @@ def _reload_running_ghostty() -> None:
     if not pkill:
         return
     subprocess.run([pkill, "-USR2", "-u", str(os.getuid()), "-x", "ghostty"], capture_output=True, check=False)
+
+
+def _reload_running_kitty() -> None:
+    pkill = shutil.which("pkill")
+    if not pkill:
+        return
+    subprocess.run([pkill, "-USR1", "-u", str(os.getuid()), "-x", "kitty"], capture_output=True, check=False)
 
 
 def cleanup_ghostty(xdg_config: Path, home: Path | None = None) -> List[str]:
@@ -257,4 +458,39 @@ def cleanup_ghostty(xdg_config: Path, home: Path | None = None) -> List[str]:
             cleaned.append(str(theme_file))
     if cleaned:
         _reload_running_ghostty()
+    return cleaned
+
+
+def cleanup_terminals(xdg_config: Path, home: Path | None = None) -> List[str]:
+    """Remove Pigmint wiring and theme files for Ghostty, Kitty, and Alacritty, reloading live terminals."""
+    cleaned = cleanup_ghostty(xdg_config, home)
+
+    # Kitty cleanup + live reload
+    kitty_cleaned = False
+    kitty_cfg = xdg_config / "kitty" / "kitty.conf"
+    if remove_marked_block(kitty_cfg, start_marker=_MARKER_START, end_marker=_MARKER_END):
+        cleaned.append(str(kitty_cfg))
+        kitty_cleaned = True
+    kitty_theme = xdg_config / "kitty" / "pigmint.conf"
+    if kitty_theme.is_file() and not kitty_theme.is_symlink():
+        kitty_theme.unlink()
+        cleaned.append(str(kitty_theme))
+        kitty_cleaned = True
+    if kitty_cleaned:
+        _reload_running_kitty()
+
+    # Alacritty cleanup
+    alacritty_theme = xdg_config / "alacritty" / "pigmint.toml"
+    alacritty_cfg = xdg_config / "alacritty" / "alacritty.toml"
+    import_candidates = (
+        "~/.config/alacritty/pigmint.toml",
+        alacritty_theme.as_posix(),
+        str(alacritty_theme),
+    )
+    if _unwire_alacritty_import(alacritty_cfg, import_candidates):
+        cleaned.append(str(alacritty_cfg))
+    if alacritty_theme.is_file() and not alacritty_theme.is_symlink():
+        alacritty_theme.unlink()
+        cleaned.append(str(alacritty_theme))
+
     return cleaned

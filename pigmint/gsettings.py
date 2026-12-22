@@ -15,6 +15,7 @@ class SettingsBackend(Protocol):
     def set(self, schema: str, key: str, value: str) -> bool: ...
     def dconf_read(self, path: str) -> Optional[str]: ...
     def dconf_write(self, path: str, value: str) -> bool: ...
+    def dconf_load(self, path_prefix: str, content: str) -> bool: ...
     def dconf_reset(self, path: str) -> bool: ...
 
 
@@ -26,10 +27,11 @@ class GSettingsClient:
         self._gsettings_bin = shutil.which("gsettings")
         self._dconf_bin = shutil.which("dconf")
 
-    def _run(self, args: List[str]) -> Tuple[int, str, str]:
+    def _run(self, args: List[str], input_text: Optional[str] = None) -> Tuple[int, str, str]:
         try:
             proc = subprocess.run(
                 args,
+                input=input_text,
                 capture_output=True,
                 text=True,
                 timeout=8,
@@ -76,6 +78,12 @@ class GSettingsClient:
         if not self._dconf_bin:
             return False
         rc, _, _ = self._run([self._dconf_bin, "write", path, value])
+        return rc == 0
+
+    def dconf_load(self, path_prefix: str, content: str) -> bool:
+        if not self._dconf_bin:
+            return False
+        rc, _, _ = self._run([self._dconf_bin, "load", path_prefix], input_text=content)
         return rc == 0
 
     def dconf_reset(self, path: str) -> bool:
@@ -151,6 +159,23 @@ class FakeGSettingsClient:
 
     def dconf_write(self, path: str, value: str) -> bool:
         self.dconf[path] = value
+        return True
+
+    def dconf_load(self, path_prefix: str, content: str) -> bool:
+        base = path_prefix if path_prefix.endswith("/") else f"{path_prefix}/"
+        section_prefix = base
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                sec = line[1:-1].strip().strip("/")
+                section_prefix = base if not sec else f"{base}{sec}/"
+                continue
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            self.dconf[f"{section_prefix}{key.strip()}"] = value.strip()
         return True
 
     def dconf_reset(self, path: str) -> bool:

@@ -723,3 +723,323 @@ def test_watcher_returns_exit_code_1_on_unexpected_gsettings_eof(
     rc = watcher.run()
     assert rc == 1
     assert popen_kwargs.get("stderr") is None
+
+
+def test_gnome_terminal_uses_single_dconf_load_batch(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    uuid = "33333333-3333-3333-3333-333333333333"
+    fake_gsettings.dconf_write("/org/gnome/terminal/legacy/profiles:/list", f"['{uuid}']")
+    fake_gsettings.dconf_write("/org/gnome/terminal/legacy/profiles:/default", f"'{uuid}'")
+    fake_gsettings.set("org.gnome.Terminal.ProfilesList", "list", f"['{uuid}']")
+    fake_gsettings.set("org.gnome.Terminal.ProfilesList", "default", uuid)
+
+    load_calls = []
+    write_calls = []
+    orig_load = fake_gsettings.dconf_load
+    orig_write = fake_gsettings.dconf_write
+
+    def spy_load(prefix: str, content: str) -> bool:
+        load_calls.append((prefix, content))
+        return orig_load(prefix, content)
+
+    def spy_write(path: str, value: str) -> bool:
+        write_calls.append((path, value))
+        return orig_write(path, value)
+
+    fake_gsettings.dconf_load = spy_load  # type: ignore[method-assign]
+    fake_gsettings.dconf_write = spy_write  # type: ignore[method-assign]
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("terminals",))
+    assert rep.ok
+    assert len(load_calls) == 1
+    assert load_calls[0][0] == f"/org/gnome/terminal/legacy/profiles:/:{uuid}/"
+    assert write_calls == []
+    assert fake_gsettings.dconf_read(f"/org/gnome/terminal/legacy/profiles:/:{uuid}/background-color") == f"'{rep.palette.background}'"
+    assert fake_gsettings.dconf_read(f"/org/gnome/terminal/legacy/profiles:/:{uuid}/use-theme-colors") == "false"
+    assert fake_gsettings.dconf_read(f"/org/gnome/terminal/legacy/profiles:/:{uuid}/palette") is not None
+
+
+def test_kitty_and_alacritty_wiring_reload_and_cleanup(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    xdg_config = isolated_paths.config_dir.parent
+
+    kitty_dir = xdg_config / "kitty"
+    kitty_dir.mkdir(parents=True)
+    kitty_cfg = kitty_dir / "kitty.conf"
+    kitty_cfg.write_text("font_size 12.0\n", encoding="utf-8")
+
+    alacritty_dir = xdg_config / "alacritty"
+    alacritty_dir.mkdir(parents=True)
+    alacritty_cfg = alacritty_dir / "alacritty.toml"
+    alacritty_cfg.write_text('[font]\nsize = 12.0\n\n[general]\nimport = ["~/.config/alacritty/fonts.toml"]\n', encoding="utf-8")
+
+    pkill_calls = []
+
+    def fake_run(cmd, **kwargs):
+        pkill_calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("pigmint.targets.terminals.subprocess.run", fake_run)
+    monkeypatch.setattr("pigmint.targets.terminals.shutil.which", lambda name: "/usr/bin/pkill" if name == "pkill" else None)
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("terminals",))
+    assert rep.ok
+
+    assert (kitty_dir / "pigmint.conf").is_file()
+    kitty_txt = kitty_cfg.read_text(encoding="utf-8")
+    assert "font_size 12.0" in kitty_txt
+    assert "include pigmint.conf" in kitty_txt
+    assert "PIGMINT START" in kitty_txt
+    assert any("-USR1" in cmd and "kitty" in cmd for cmd in pkill_calls)
+
+    # Alacritty TOML stays valid and keeps existing imports without duplicate [general]
+    assert (alacritty_dir / "pigmint.toml").is_file()
+    alac_txt = alacritty_cfg.read_text(encoding="utf-8")
+    assert alac_txt.count("[general]") == 1
+    assert "~/.config/alacritty/fonts.toml" in alac_txt
+    assert "pigmint.toml" in alac_txt
+
+    # Reset cleans Kitty & Alacritty and reloads Kitty
+    pkill_calls.clear()
+    engine.reset()
+    assert not (kitty_dir / "pigmint.conf").exists()
+    assert kitty_cfg.read_text(encoding="utf-8") == "font_size 12.0\n"
+    assert any("-USR1" in cmd and "kitty" in cmd for cmd in pkill_calls)
+    assert not (alacritty_dir / "pigmint.toml").exists()
+    alac_reset = alacritty_cfg.read_text(encoding="utf-8")
+    assert "pigmint.toml" not in alac_reset
+    assert "~/.config/alacritty/fonts.toml" in alac_reset
+
+
+def test_btop_qtct_zed_obsidian_apply_and_reset(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    xdg_config = isolated_paths.config_dir.parent
+
+    # btop
+    btop_dir = xdg_config / "btop"
+    btop_dir.mkdir(parents=True)
+    btop_conf = btop_dir / "btop.conf"
+    orig_btop = '# btop config\ncolor_theme = "Default"\ntheme_background = True\n'
+    btop_conf.write_text(orig_btop, encoding="utf-8")
+
+    # qt5ct & qt6ct
+    qt5_dir = xdg_config / "qt5ct"
+    qt5_dir.mkdir(parents=True)
+    qt5_conf = qt5_dir / "qt5ct.conf"
+    orig_qt5 = (
+        "[Appearance]\n"
+        "custom_palette=false\n"
+        "color_scheme_path=/usr/share/qt5ct/colors/darker.conf\n"
+        "style=Fusion\n"
+        "\n"
+        "[Fonts]\n"
+        "general=Sans\n"
+    )
+    qt5_conf.write_text(orig_qt5, encoding="utf-8")
+
+    # Zed with JSONC comment & existing theme
+    zed_dir = xdg_config / "zed"
+    zed_dir.mkdir(parents=True)
+    zed_settings = zed_dir / "settings.json"
+    orig_zed = (
+        "{\n"
+        "  // keep Zed comment\n"
+        '  "buffer_font_size": 14,\n'
+        '  "theme": "One Dark"\n'
+        "}\n"
+    )
+    zed_settings.write_text(orig_zed, encoding="utf-8")
+
+    # Obsidian vault
+    vault_dir = isolated_paths.home / "Notes" / "MyVault"
+    (vault_dir / ".obsidian").mkdir(parents=True)
+    obs_cfg_dir = xdg_config / "obsidian"
+    obs_cfg_dir.mkdir(parents=True)
+    (obs_cfg_dir / "obsidian.json").write_text(
+        json.dumps({"vaults": {"abc123": {"path": str(vault_dir), "ts": 12345}}}),
+        encoding="utf-8",
+    )
+
+    pkill_calls = []
+
+    def fake_run(cmd, **kwargs):
+        pkill_calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr("pigmint.targets.apps.subprocess.run", fake_run)
+    monkeypatch.setattr("pigmint.targets.apps.shutil.which", lambda name: "/usr/bin/pkill" if name == "pkill" else None)
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("apps",))
+    assert rep.ok
+
+    # btop assertions
+    btop_theme = btop_dir / "themes" / "pigmint.theme"
+    assert btop_theme.is_file()
+    assert f'color_theme = "{btop_theme}"' in btop_conf.read_text(encoding="utf-8")
+    assert "theme_background = True" in btop_conf.read_text(encoding="utf-8")
+    assert any("-USR2" in cmd and "btop" in cmd for cmd in pkill_calls)
+
+    # qt5ct assertions
+    qt5_theme = qt5_dir / "colors" / "pigmint.conf"
+    assert qt5_theme.is_file()
+    qt5_after = qt5_conf.read_text(encoding="utf-8")
+    assert "custom_palette=true" in qt5_after
+    assert f"color_scheme_path={qt5_theme}" in qt5_after
+    assert "style=Fusion" in qt5_after
+    assert "[Fonts]\ngeneral=Sans\n" in qt5_after
+
+    # Zed assertions
+    zed_theme_path = zed_dir / "themes" / "pigmint.json"
+    assert zed_theme_path.is_file()
+    zed_theme_json = json.loads(zed_theme_path.read_text(encoding="utf-8"))
+    assert zed_theme_json["$schema"] == "https://zed.dev/schema/themes/v0.2.0.json"
+    assert zed_theme_json["themes"][0]["name"] == "Pigmint"
+    assert zed_theme_json["themes"][0]["appearance"] == rep.palette.mode
+    assert zed_theme_json["themes"][0]["style"]["background"] == rep.palette.background
+    zed_after = zed_settings.read_text(encoding="utf-8")
+    assert "// keep Zed comment" in zed_after
+    assert '"theme": "Pigmint"' in zed_after
+
+    # Obsidian assertions
+    obs_snippet = vault_dir / ".obsidian" / "snippets" / "pigmint.css"
+    assert obs_snippet.is_file()
+    obs_css = obs_snippet.read_text(encoding="utf-8")
+    assert f"--background-primary: {rep.palette.background};" in obs_css
+    assert f"--interactive-accent: {rep.palette.accent};" in obs_css
+    assert "--text-on-accent:" in obs_css
+
+    # Reset restores all configs and removes generated files
+    pkill_calls.clear()
+    engine.reset()
+    assert btop_conf.read_text(encoding="utf-8") == orig_btop
+    assert not btop_theme.exists()
+    assert any("-USR2" in cmd and "btop" in cmd for cmd in pkill_calls)
+    assert qt5_conf.read_text(encoding="utf-8") == orig_qt5
+    assert not qt5_theme.exists()
+    assert zed_settings.read_text(encoding="utf-8") == orig_zed
+    assert not zed_theme_path.exists()
+    assert not obs_snippet.exists()
+
+
+def test_import_omarchy_folder_with_background(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    omarchy_dir = tmp_path / "omarchy-tokyo"
+    bg_dir = omarchy_dir / "backgrounds"
+    bg_dir.mkdir(parents=True)
+    wp_copy = bg_dir / "wp.png"
+    wp_copy.write_bytes(sample_wallpapers["sunset_cyber"].read_bytes())
+
+    (omarchy_dir / "colors.toml").write_text(
+        'accent = "#7aa2f7"\n'
+        'background = "#1a1b26"\n'
+        'foreground = "#c0caf5"\n',
+        encoding="utf-8",
+    )
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.import_omarchy(omarchy_dir)
+    assert rep.ok
+    assert Path(rep.palette.wallpaper).resolve() == wp_copy.resolve()
+    assert rep.palette.accent == "#7aa2f7"
+    assert fake_gsettings.get("org.cinnamon.desktop.background", "picture-uri") == wp_copy.resolve().as_uri()
+
+
+def test_cycle_wallpaper_and_delete_theme(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    empty_sys_bg = tmp_path / "empty_sys_bg"
+    empty_sys_bg.mkdir()
+    monkeypatch.setattr("pigmint.engine._SYSTEM_BACKGROUNDS_DIR", empty_sys_bg)
+
+    wp_dir = isolated_paths.home / "Pictures" / "Wallpapers"
+    wp_dir.mkdir(parents=True)
+    wp_a = wp_dir / "01_a.png"
+    wp_b = wp_dir / "02_b.png"
+    wp_c = wp_dir / "03_c.png"
+    wp_a.write_bytes(sample_wallpapers["sunset_cyber"].read_bytes())
+    wp_b.write_bytes(sample_wallpapers["ocean_forest"].read_bytes())
+    wp_c.write_bytes(sample_wallpapers["nordic_snow"].read_bytes())
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    # Sequential cycling wraps around cleanly
+    r1 = engine.cycle_wallpaper()
+    assert r1.ok and Path(r1.palette.wallpaper) == wp_a.resolve()
+    r2 = engine.cycle_wallpaper()
+    assert r2.ok and Path(r2.palette.wallpaper) == wp_b.resolve()
+    r3 = engine.cycle_wallpaper()
+    assert r3.ok and Path(r3.palette.wallpaper) == wp_c.resolve()
+    r4 = engine.cycle_wallpaper()
+    assert r4.ok and Path(r4.palette.wallpaper) == wp_a.resolve()
+
+    # Random cycling picks a wallpaper different from current
+    r_rand = engine.cycle_wallpaper(random_pick=True)
+    assert r_rand.ok
+    assert Path(r_rand.palette.wallpaper) != wp_a.resolve()
+
+    # delete_theme rejects traversal and removes valid saved themes
+    engine.save_theme("temp-theme")
+    assert "temp-theme" in engine.list_saved_themes()
+    for bad in ("../outside", "a/b", "a\\b", "..", "."):
+        with pytest.raises(ValueError):
+            engine.delete_theme(bad)
+    assert engine.delete_theme("temp-theme") is True
+    assert engine.delete_theme("temp-theme") is False
+    assert "temp-theme" not in engine.list_saved_themes()

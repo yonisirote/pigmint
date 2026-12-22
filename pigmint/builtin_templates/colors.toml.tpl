@@ -3,6 +3,7 @@ extract_mode = "{{ extract_mode }}"
 wallpaper = {{ wallpaper_toml }}
 surface_tint = {{ surface_tint }}
 saturation = {{ saturation }}
+hue_shift = {{ hue_shift }}
 
 accent = "{{ accent }}"
 secondary = "{{ secondary }}"

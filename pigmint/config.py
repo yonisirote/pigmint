@@ -48,6 +48,7 @@ class PigmintConfig:
     extract_mode: str = "auto"
     surface_tint: float = 0.45
     saturation: float = 1.0
+    hue_shift: float = 0.0
     watch_debounce_ms: int = 400
     osc_broadcast: bool = False
     targets: Dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_TARGETS))
@@ -59,6 +60,7 @@ class PigmintConfig:
             self.extract_mode = "auto"
         self.surface_tint = max(0.0, min(1.0, float(self.surface_tint)))
         self.saturation = max(0.2, min(1.8, float(self.saturation)))
+        self.hue_shift = max(-180.0, min(180.0, float(self.hue_shift)))
         self.watch_debounce_ms = max(100, min(10000, int(self.watch_debounce_ms)))
         self.osc_broadcast = _parse_bool(self.osc_broadcast, False)
         merged = dict(DEFAULT_TARGETS)
@@ -74,6 +76,7 @@ class PigmintConfig:
             f'extract_mode = "{self.extract_mode}"',
             f"surface_tint = {self.surface_tint:.2f}",
             f"saturation = {self.saturation:.2f}",
+            f"hue_shift = {self.hue_shift:.2f}",
             f"watch_debounce_ms = {self.watch_debounce_ms}",
             f"osc_broadcast = {'true' if self.osc_broadcast else 'false'}",
             "",
@@ -108,6 +111,7 @@ class PigmintConfig:
                 extract_mode=str(raw.get("extract_mode", "auto")),
                 surface_tint=float(raw.get("surface_tint", 0.45)),
                 saturation=float(raw.get("saturation", 1.0)),
+                hue_shift=float(raw.get("hue_shift", 0.0)),
                 watch_debounce_ms=int(raw.get("watch_debounce_ms", 400)),
                 osc_broadcast=_parse_bool(raw.get("osc_broadcast", False), False),
                 targets=targets,
