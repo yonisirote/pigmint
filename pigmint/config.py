@@ -23,6 +23,7 @@ DEFAULT_TARGETS: Dict[str, bool] = {
     "firefox": True,
     "chromium": True,
     "vscode": True,
+    "t3code": True,
     "apps": True,
 }
 

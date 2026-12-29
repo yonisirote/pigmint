@@ -23,16 +23,22 @@ from pigmint.oklab import (
     rgb_to_oklch,
 )
 from pigmint.palette import Palette
-from pigmint.targets.base import TargetContext, TargetResult, upsert_marked_block
+from pigmint.state import PigmintPaths
+from pigmint.targets.base import TargetContext, TargetResult, atomic_write_text, upsert_marked_block
 
 _CSS_COLOR_RE = re.compile(
     r"((?<!url\()(?<!id=\")(?<!href=\")#[0-9a-fA-F]{6}\b|(?<!url\()(?<!id=\")(?<!href=\")#[0-9a-fA-F]{3}\b"
     r"|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*[0-9.]+)?\s*\))"
 )
 _GENERATED_THEME_RE = re.compile(r"^Pigmint-\d+$")
+_GTK_DARK_REL_PATHS = frozenset({"gtk-3.0/gtk-dark.css", "gtk-4.0/gtk-dark.css"})
+_GTK_SETTINGS_SUBPATHS = ("gtk-3.0/settings.ini", "gtk-4.0/settings.ini")
+_PREFER_DARK_KEY = "gtk-application-prefer-dark-theme"
+_INI_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+_INI_KV_RE = re.compile(r"^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*)$")
 
-_MINT_GREEN_BASE_L = 0.655
-_THEME_CACHE_VERSION = "v2"
+_MINT_GREEN_BASE_L = 0.725
+_THEME_CACHE_VERSION = "v3"
 _MAX_CACHED_THEMES = 8
 _EXCLUDED_CACHE_FILES = frozenset({"index.theme"})
 
@@ -172,22 +178,52 @@ def _remap_rgb_token(
 
     L, C, H = rgb_to_oklch(rgb)
     L_acc, C_acc, H_acc = acc_lch
-    _, _, H_bg = bg_lch
+    L_bg, _, H_bg = bg_lch
 
     # 1. Mint-Y green accent band (OKLCH hue ~115..170 deg with noticeable chroma)
     if 112.0 <= H <= 172.0 and C >= 0.04:
         delta_L = L - _MINT_GREEN_BASE_L
-        new_L = max(0.18, min(0.92, L_acc + delta_L * 0.75))
-        new_C = max(0.03, min(0.28, C_acc * (0.7 + 0.35 * min(1.3, C / 0.16))))
+        new_L = max(0.22, min(0.86, L_acc + delta_L * 0.55))
+        new_L = min(new_L, L_acc + 0.07)
+        new_C = max(0.03, min(0.26, C_acc * (0.85 + 0.18 * min(1.15, C / 0.13))))
         return oklch_to_rgb((new_L, new_C, H_acc))
 
-    # 2. Neutral grays (surfaces, panels, borders, text): softly tint toward wallpaper surface hue
-    if C <= 0.028 and palette.surface_tint > 0.01:
-        tint_chroma = min(0.032, palette.surface_tint * 0.032)
-        if L > 0.94 or L < 0.07:
-            tint_chroma *= 0.45
-        # Preserve text readability & surface hierarchy
-        return oklch_to_rgb((L, max(C, tint_chroma), H_bg))
+    # 2. Neutral grays (surfaces, panels, borders, text): align lightness and tint hue
+    if C <= 0.028:
+        new_L = L
+        if palette.mode == "dark":
+            shift = max(-0.18, min(0.12, L_bg - 0.305))
+            if 0.15 <= L <= 0.44:
+                w = 1.0
+            elif 0.05 < L < 0.15:
+                w = (L - 0.05) / 0.10
+            elif 0.44 < L < 0.66:
+                w = (0.66 - L) / 0.22
+            else:
+                w = 0.0
+            new_L = max(0.06, min(0.98, L + shift * w))
+        else:
+            shift = max(-0.12, min(0.05, L_bg - 0.965))
+            if 0.72 < L <= 0.995:
+                w = min(1.0, (L - 0.72) / 0.14)
+            else:
+                w = 0.0
+            new_L = max(0.06, min(0.995, L + shift * w))
+
+        if palette.surface_tint > 0.01:
+            tint_chroma = min(0.032, palette.surface_tint * 0.032)
+            if palette.mode == "light":
+                tint_chroma *= 0.60
+            if new_L > 0.94 or new_L < 0.07:
+                tint_chroma *= 0.45
+            new_C = max(C, tint_chroma)
+            new_H = H_bg
+        else:
+            new_C = C
+            new_H = H
+
+        if abs(new_L - L) > 1e-4 or new_C != C:
+            return oklch_to_rgb((new_L, new_C, new_H))
 
     return rgb
 
@@ -262,6 +298,11 @@ def remap_png_accent(
     if bg_lch is None:
         bg_lch = rgb_to_oklch(hex_to_rgb(palette.background))
     tint_neutrals = palette.surface_tint > 0.01
+    shift_neutrals = (
+        (palette.mode == "dark" and abs(bg_lch[0] - 0.305) > 0.015)
+        or (palette.mode == "light" and abs(bg_lch[0] - 0.965) > 0.015)
+    )
+    process_neutrals = tint_neutrals or shift_neutrals
 
     with Image.open(src_path) as im:
         rgba = im.convert("RGBA")
@@ -289,7 +330,7 @@ def remap_png_accent(
                 continue
             off = idx * 3
             r, g, b = pal[off], pal[off + 1], pal[off + 2]
-            if not tint_neutrals and r == g == b:
+            if not process_neutrals and r == g == b:
                 continue
             key = (r, g, b)
             if key not in seen_keys:
@@ -324,7 +365,7 @@ def remap_png_accent(
                 continue
             off = idx * 3
             r, g, b = pal[off], pal[off + 1], pal[off + 2]
-            if not tint_neutrals and r == g == b:
+            if not process_neutrals and r == g == b:
                 continue
             key = (r, g, b)
             mapped = resolved[key]
@@ -344,6 +385,7 @@ def remap_png_accent(
 def _cinnamon_override_css(palette: Palette) -> str:
     panel_alpha = "0.94" if palette.mode == "dark" else "0.96"
     r, g, b = hex_to_rgb(palette.panel_bg)
+    hover_bg = mix_oklab(palette.dialog_bg, palette.accent, 0.16)
     return f"""
 /* Pigmint Cinnamon semantic unification */
 stage {{
@@ -353,6 +395,20 @@ stage {{
     background-color: rgba({r}, {g}, {b}, {panel_alpha});
     color: {palette.foreground};
     border-color: {palette.border};
+}}
+.applet-box, .panel-button {{
+    color: {palette.foreground};
+}}
+.applet-box:hover, .panel-button:hover {{
+    background-color: {mix_oklab(palette.panel_bg, palette.accent, 0.14)};
+    color: {palette.foreground};
+}}
+.applet-label {{
+    color: {palette.foreground};
+}}
+.window-list-item-box,
+.grouped-window-list-item-box {{
+    color: {palette.foreground};
 }}
 .window-list-item-box:checked,
 .window-list-item-box:focus,
@@ -375,6 +431,22 @@ stage {{
     background-color: {palette.panel_bg};
     color: {palette.foreground};
 }}
+.menu-selected-app-box {{
+    background-color: {palette.panel_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+.popup-menu-item,
+.menu-category-button,
+.menu-application-button {{
+    color: {palette.foreground};
+}}
+.popup-menu-item:hover,
+.menu-category-button:hover,
+.menu-application-button:hover {{
+    background-color: {hover_bg};
+    color: {palette.foreground};
+}}
 .menu-category-button-selected,
 .menu-application-button-selected,
 .popup-menu-item:active {{
@@ -388,7 +460,24 @@ stage {{
     selection-background-color: {palette.accent};
     selected-color: {palette.on_accent};
 }}
-.notification, .osd-window, .modal-dialog {{
+.calendar {{
+    background-color: {palette.dialog_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+.calendar-day-base {{
+    color: {palette.foreground};
+}}
+.calendar-day-base:hover {{
+    background-color: {hover_bg};
+    color: {palette.foreground};
+}}
+.calendar-day-base:active,
+.calendar-today {{
+    background-color: {palette.accent};
+    color: {palette.on_accent};
+}}
+.switcher-list, .workspace-osd, .dialog, .notification, .osd-window, .modal-dialog {{
     background-color: {palette.dialog_bg};
     color: {palette.foreground};
     border-color: {palette.border};
@@ -400,6 +489,7 @@ stage {{
 
 
 def _gtk3_override_css(palette: Palette) -> str:
+    hover_bg = mix_oklab(palette.card_bg, palette.accent, 0.14)
     return f"""
 /* Pigmint GTK3 semantic unification */
 @define-color theme_bg_color {palette.window_bg};
@@ -429,9 +519,74 @@ dialog.background {{
     color: {palette.foreground};
 }}
 headerbar, .titlebar {{
+    background-image: none;
     background-color: {palette.header_bg};
     color: {palette.foreground};
     border-color: {palette.border};
+}}
+headerbar .title, .titlebar .title {{
+    color: {palette.foreground};
+}}
+headerbar .subtitle, .titlebar .subtitle {{
+    color: {palette.dark_foreground};
+}}
+headerbar button, .titlebar button {{
+    background-image: none;
+    background-color: {palette.card_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+headerbar button:hover, .titlebar button:hover {{
+    background-color: {hover_bg};
+}}
+headerbar entry {{
+    background-color: {palette.view_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+toolbar, menubar, statusbar {{
+    background-image: none;
+    background-color: {palette.panel_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+menu, popover.background {{
+    background-color: {palette.dialog_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+menuitem {{
+    color: {palette.foreground};
+}}
+menuitem:hover {{
+    background-color: {palette.accent};
+    color: {palette.on_accent};
+}}
+notebook > header {{
+    background-color: {palette.panel_bg};
+    border-color: {palette.border};
+}}
+notebook > header tab {{
+    color: {palette.dark_foreground};
+}}
+notebook > header tab:checked {{
+    color: {palette.foreground};
+    border-color: {palette.accent};
+}}
+entry, spinbutton {{
+    background-image: none;
+    background-color: {palette.view_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+button:not(.suggested-action):not(.destructive-action):not(.flat) {{
+    background-image: none;
+    background-color: {palette.card_bg};
+    color: {palette.foreground};
+    border-color: {palette.border};
+}}
+button:not(.suggested-action):not(.destructive-action):not(.flat):hover {{
+    background-color: {hover_bg};
 }}
 .nemo-window:not(.nemo-desktop-window) .sidebar,
 placessidebar,
@@ -520,6 +675,149 @@ def _create_fallback_theme(stage_dir: Path, palette: Palette) -> None:
     )
     (stage_dir / "gtk-3.0" / "gtk.css").write_text(_gtk3_override_css(palette), encoding="utf-8")
     (stage_dir / "gtk-4.0" / "gtk.css").write_text(_gtk4_override_css(palette), encoding="utf-8")
+    if palette.mode == "light":
+        (stage_dir / "gtk-3.0" / "gtk-dark.css").write_text('@import url("gtk.css");\n', encoding="utf-8")
+        (stage_dir / "gtk-4.0" / "gtk-dark.css").write_text('@import url("gtk.css");\n', encoding="utf-8")
+    else:
+        (stage_dir / "gtk-3.0" / "gtk-dark.css").write_text(_gtk3_override_css(palette), encoding="utf-8")
+        (stage_dir / "gtk-4.0" / "gtk-dark.css").write_text(_gtk4_override_css(palette), encoding="utf-8")
+
+
+def _read_ini_setting_value(text: str, section: str, key: str) -> Optional[str]:
+    in_section = False
+    target_section = section.lower()
+    target_key = key.lower()
+    for line in text.splitlines():
+        sec_match = _INI_SECTION_RE.match(line)
+        if sec_match:
+            in_section = sec_match.group(1).strip().lower() == target_section
+            continue
+        if not in_section:
+            continue
+        kv_match = _INI_KV_RE.match(line)
+        if kv_match and kv_match.group(2).lower() == target_key:
+            return kv_match.group(4).strip()
+    return None
+
+
+def _upsert_ini_setting(text: str, section: str, key: str, value: Optional[str]) -> str:
+    """Update, insert, or delete a key inside [section] while preserving comments and formatting."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+
+    target_section = section.lower()
+    target_key = key.lower()
+    in_section = False
+    section_found = False
+    section_end = len(lines)
+    key_index: Optional[int] = None
+
+    for idx, line in enumerate(lines):
+        sec_match = _INI_SECTION_RE.match(line)
+        if sec_match:
+            if in_section:
+                section_end = idx
+                in_section = False
+            if sec_match.group(1).strip().lower() == target_section:
+                in_section = True
+                section_found = True
+            continue
+        if in_section:
+            kv_match = _INI_KV_RE.match(line)
+            if kv_match and kv_match.group(2).lower() == target_key:
+                key_index = idx
+
+    if value is None:
+        if key_index is not None:
+            del lines[key_index]
+        return "".join(lines)
+
+    if key_index is not None:
+        kv_match = _INI_KV_RE.match(lines[key_index])
+        assert kv_match is not None
+        lines[key_index] = f"{kv_match.group(1)}{kv_match.group(2)}{kv_match.group(3)}{value}\n"
+        return "".join(lines)
+
+    new_line = f"{key}={value}\n"
+    if section_found:
+        insert_at = section_end
+        while insert_at > 0 and lines[insert_at - 1].strip() == "":
+            insert_at -= 1
+        lines.insert(insert_at, new_line)
+        return "".join(lines)
+
+    if lines and lines[-1].strip() != "":
+        lines.append("\n")
+    lines.append(f"[{section}]\n")
+    lines.append(new_line)
+    return "".join(lines)
+
+
+def snapshot_gtk_settings(paths: PigmintPaths) -> Dict[str, Dict[str, Optional[str]]]:
+    """Snapshot gtk-application-prefer-dark-theme from GTK3/GTK4 settings.ini files."""
+    xdg_config = paths.config_dir.parent
+    snapshot: Dict[str, Dict[str, Optional[str]]] = {}
+    for rel in _GTK_SETTINGS_SUBPATHS:
+        ini_path = xdg_config / rel
+        if ini_path.is_file():
+            try:
+                raw = ini_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                raw = ""
+            snapshot[rel] = {
+                "existed": "true",
+                "value": _read_ini_setting_value(raw, "Settings", _PREFER_DARK_KEY),
+            }
+        else:
+            snapshot[rel] = {"existed": "false", "value": None}
+    return snapshot
+
+
+def _write_gtk_prefer_dark(xdg_config: Path, prefer_dark: bool) -> List[str]:
+    val = "1" if prefer_dark else "0"
+    written: List[str] = []
+    for rel in _GTK_SETTINGS_SUBPATHS:
+        ini_path = xdg_config / rel
+        raw = ""
+        if ini_path.is_file():
+            try:
+                raw = ini_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+        updated = _upsert_ini_setting(raw, "Settings", _PREFER_DARK_KEY, val)
+        if updated != raw or not ini_path.is_file():
+            atomic_write_text(ini_path, updated)
+        written.append(str(ini_path))
+    return written
+
+
+def cleanup_gtk_settings(
+    paths: PigmintPaths,
+    gtk_backup: Optional[Dict[str, object]] = None,
+) -> List[str]:
+    """Restore original gtk-application-prefer-dark-theme in GTK3/GTK4 settings.ini files."""
+    xdg_config = paths.config_dir.parent
+    cleaned: List[str] = []
+    for rel in _GTK_SETTINGS_SUBPATHS:
+        ini_path = xdg_config / rel
+        if not ini_path.is_file():
+            continue
+        try:
+            raw = ini_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        orig_val: Optional[str] = None
+        if isinstance(gtk_backup, dict):
+            entry = gtk_backup.get(rel)
+            if isinstance(entry, dict):
+                raw_val = entry.get("value")
+                orig_val = str(raw_val) if isinstance(raw_val, str) else None
+        updated = _upsert_ini_setting(raw, "Settings", _PREFER_DARK_KEY, orig_val)
+        if updated != raw:
+            atomic_write_text(ini_path, updated)
+            cleaned.append(str(ini_path))
+    return cleaned
 
 
 def _write_index_theme(
@@ -631,12 +929,15 @@ def _build_remapped_theme(ctx: TargetContext) -> Tuple[Path, List[str]]:
                             continue
                         src_path = root_path / fname
                         dst_path = out_dir / fname
-                        if src_path.is_symlink():
-                            os.symlink(os.readlink(src_path), dst_path)
-                            continue
                         rel_path = src_path.relative_to(base_dir)
                         rel_parts = rel_path.parts
                         rel_posix = rel_path.as_posix()
+                        if palette.mode == "light" and rel_posix in _GTK_DARK_REL_PATHS:
+                            dst_path.write_text('@import url("gtk.css");\n', encoding="utf-8")
+                            continue
+                        if src_path.is_symlink():
+                            os.symlink(os.readlink(src_path), dst_path)
+                            continue
                         if src_path.suffix.lower() in text_exts or fname in ("gtkrc", "themerc"):
                             try:
                                 raw = src_path.read_text(encoding="utf-8")
@@ -747,6 +1048,9 @@ def apply_cinnamon_gtk(ctx: TargetContext) -> TargetResult:
         target_dir, files = _build_remapped_theme(ctx)
     except Exception as exc:
         return TargetResult(name="cinnamon_gtk", status="failed", message=str(exc))
+
+    xdg_config = ctx.paths.config_dir.parent
+    files.extend(_write_gtk_prefer_dark(xdg_config, prefer_dark=(ctx.palette.mode == "dark")))
 
     color_scheme = "prefer-dark" if ctx.palette.mode == "dark" else "prefer-light"
     g = ctx.gsettings

@@ -48,8 +48,13 @@ from pigmint.targets.browsers import (
     cleanup_firefox,
     snapshot_chromium_preferences,
 )
-from pigmint.targets.cinnamon_gtk import apply_cinnamon_gtk
+from pigmint.targets.cinnamon_gtk import (
+    apply_cinnamon_gtk,
+    cleanup_gtk_settings,
+    snapshot_gtk_settings,
+)
 from pigmint.targets.icons import apply_icons
+from pigmint.targets.t3code import apply_t3code, cleanup_t3code, snapshot_t3code
 from pigmint.targets.terminals import (
     apply_terminals,
     cleanup_ghostty,
@@ -95,6 +100,7 @@ TARGET_ORDER: Tuple[str, ...] = (
     "firefox",
     "chromium",
     "vscode",
+    "t3code",
     "apps",
 )
 
@@ -181,6 +187,7 @@ _TARGET_FUNCS: Dict[str, Callable[[TargetContext], TargetResult]] = {
     "firefox": apply_firefox,
     "chromium": apply_chromium,
     "vscode": apply_vscode,
+    "t3code": apply_t3code,
     "apps": apply_apps,
 }
 
@@ -294,6 +301,8 @@ class PigmintEngine:
                 "gsettings": gsettings_snapshot,
                 "gnome_terminal": gt_snapshot,
                 "vscode": snapshot_vscode_themes(self.paths),
+                "t3code": snapshot_t3code(self.paths),
+                "gtk_settings": snapshot_gtk_settings(self.paths),
                 "chromium": snapshot_chromium_preferences(self.paths),
                 "apps": snapshot_apps(self.paths),
             },
@@ -610,6 +619,18 @@ class PigmintEngine:
             for gtk_css in (xdg_config / "gtk-3.0" / "gtk.css", xdg_config / "gtk-4.0" / "gtk.css"):
                 if remove_marked_block(gtk_css):
                     cleaned_files.append(str(gtk_css))
+            cleaned_files.extend(
+                cleanup_gtk_settings(
+                    self.paths,
+                    backup.get("gtk_settings") if isinstance(backup, dict) else None,
+                )
+            )
+            cleaned_files.extend(
+                cleanup_t3code(
+                    self.paths,
+                    backup.get("t3code") if isinstance(backup, dict) else None,
+                )
+            )
             cleaned_files.extend(cleanup_firefox(self.paths.home))
             cleaned_files.extend(cleanup_terminals(xdg_config, self.paths.home))
             cleaned_files.extend(

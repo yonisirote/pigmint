@@ -1739,3 +1739,228 @@ def test_humanity_dark_merges_inherited_places_and_dereferences_external_symlink
         assert sec in idx
     assert idx.count("Type=Scalable") == 3
     assert "Type=Fixed" not in idx
+
+
+def test_dark_mode_surface_and_mint_green_brightness_alignment(
+    sample_wallpapers: dict[str, Path],
+    tmp_path: Path,
+) -> None:
+    from pigmint.oklab import rgb_to_oklch
+    from pigmint.targets.cinnamon_gtk import _MINT_GREEN_BASE_L, _THEME_CACHE_VERSION
+
+    assert _MINT_GREEN_BASE_L == 0.725
+    assert _THEME_CACHE_VERSION == "v3"
+
+    pal = extract_palette(sample_wallpapers["sunset_cyber"], mode="dark", accent_override="#3d7bff")
+    acc_l = rgb_to_oklch(hex_to_rgb(pal.accent))[0]
+    bg_l = rgb_to_oklch(hex_to_rgb(pal.background))[0]
+
+    css = (
+        ".bg { background-color: #2f2f2f; }\n"
+        ".fg { color: #d3d3d3; }\n"
+        ".acc { background-color: #92b372; }\n"
+    )
+    out = remap_css_colors(css, pal, {})
+    found = re.findall(r"#[0-9a-fA-F]{6}", out)
+    assert len(found) == 3
+    remapped_bg_hex, remapped_fg_hex, remapped_acc_hex = found
+
+    remapped_bg_l = rgb_to_oklch(hex_to_rgb(remapped_bg_hex))[0]
+    remapped_fg_l = rgb_to_oklch(hex_to_rgb(remapped_fg_hex))[0]
+    remapped_acc_l = rgb_to_oklch(hex_to_rgb(remapped_acc_hex))[0]
+
+    # #2f2f2f (L~0.305) shifts close to dark wallpaper background lightness (within 0.04)
+    assert abs(remapped_bg_l - bg_l) < 0.04
+    # Foreground text #d3d3d3 (L >= 0.66) stays high-contrast and crisp
+    assert remapped_fg_l > 0.80
+    # Mint-Y green #92b372 (L~0.726) remaps accurately near palette.accent without over-brightening
+    assert abs(remapped_acc_l - acc_l) < 0.04
+
+    # Pure gray PNG asset also shifts lightness when surface_tint == 0 in dark mode
+    pal_notint = extract_palette(
+        sample_wallpapers["sunset_cyber"],
+        mode="dark",
+        surface_tint=0.0,
+        accent_override="#3d7bff",
+    )
+    src_png = tmp_path / "gray.png"
+    dst_png = tmp_path / "gray_out.png"
+    Image.new("RGBA", (8, 8), (47, 47, 47, 255)).save(src_png)
+    remap_png_accent(src_png, dst_png, pal_notint, {})
+    with Image.open(dst_png) as im:
+        out_rgb = im.getpixel((0, 0))[:3]
+    assert out_rgb != (47, 47, 47)
+    assert rgb_to_oklch(out_rgb)[0] < rgb_to_oklch((47, 47, 47))[0]
+
+
+def test_light_mode_replaces_gtk_dark_css_and_updates_settings_ini_with_reset(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    sys_themes = tmp_path / "sys_themes_light"
+    mint_y = sys_themes / "Mint-Y"
+    (mint_y / "cinnamon").mkdir(parents=True)
+    (mint_y / "gtk-3.0").mkdir(parents=True)
+    (mint_y / "gtk-4.0").mkdir(parents=True)
+    (mint_y / "cinnamon" / "cinnamon.css").write_text(".panel-top { background-color: #efefef; }\n", encoding="utf-8")
+    (mint_y / "gtk-3.0" / "gtk.css").write_text("window { background-color: #f5f5f5; color: #222222; }\n", encoding="utf-8")
+    (mint_y / "gtk-3.0" / "gtk-dark.css").write_text("window { background-color: #2f2f2f; color: #d3d3d3; }\n", encoding="utf-8")
+    (mint_y / "gtk-4.0" / "gtk.css").write_text("window { background-color: #f5f5f5; color: #222222; }\n", encoding="utf-8")
+    # Symlink variant for gtk-4.0/gtk-dark.css
+    dark_target = tmp_path / "external-dark.css"
+    dark_target.write_text("window { background-color: #1e1e1e; }\n", encoding="utf-8")
+    (mint_y / "gtk-4.0" / "gtk-dark.css").symlink_to(dark_target)
+
+    xdg_config = isolated_paths.config_dir.parent
+    gtk3_ini = xdg_config / "gtk-3.0" / "settings.ini"
+    gtk4_ini = xdg_config / "gtk-4.0" / "settings.ini"
+    gtk3_ini.parent.mkdir(parents=True, exist_ok=True)
+    gtk3_ini.write_text(
+        "# user gtk3 comment\n"
+        "[Settings]\n"
+        "gtk-font-name=Ubuntu 10\n"
+        "gtk-application-prefer-dark-theme=1\n",
+        encoding="utf-8",
+    )
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=sys_themes,
+        system_icons_dir=tmp_path / "no_icons",
+    )
+    rep = engine.apply(
+        sample_wallpapers["nordic_snow"],
+        mode="light",
+        only_targets=("cinnamon_gtk",),
+    )
+    assert rep.ok
+    assert rep.palette.mode == "light"
+    assert fake_gsettings.get("org.x.apps.portal", "color-scheme") == "prefer-light"
+    assert fake_gsettings.get("org.gnome.desktop.interface", "color-scheme") == "prefer-light"
+
+    theme_dir = isolated_paths.themes_dir / rep.theme_name
+    for rel in ("gtk-3.0/gtk-dark.css", "gtk-4.0/gtk-dark.css"):
+        dark_file = theme_dir / rel
+        assert dark_file.is_file()
+        assert not dark_file.is_symlink()
+        assert dark_file.read_text(encoding="utf-8") == '@import url("gtk.css");\n'
+
+    # .nemo-desktop-window transparency preserved in gtk-3.0/gtk.css
+    gtk3_css = (theme_dir / "gtk-3.0" / "gtk.css").read_text(encoding="utf-8")
+    assert "window.background:not(.nemo-desktop-window):not(.popup)" in gtk3_css
+    assert "background-color: transparent;" in gtk3_css
+
+    # settings.ini updated cleanly preserving comments and unrelated keys
+    gtk3_after = gtk3_ini.read_text(encoding="utf-8")
+    assert "# user gtk3 comment" in gtk3_after
+    assert "gtk-font-name=Ubuntu 10" in gtk3_after
+    assert "gtk-application-prefer-dark-theme=0" in gtk3_after
+    assert "gtk-application-prefer-dark-theme=0" in gtk4_ini.read_text(encoding="utf-8")
+
+    # Reset restores original gtk-application-prefer-dark-theme=1 in gtk-3.0 and removes key in gtk-4.0
+    engine.reset()
+    gtk3_reset = gtk3_ini.read_text(encoding="utf-8")
+    assert "# user gtk3 comment" in gtk3_reset
+    assert "gtk-font-name=Ubuntu 10" in gtk3_reset
+    assert "gtk-application-prefer-dark-theme=1" in gtk3_reset
+    assert "gtk-application-prefer-dark-theme" not in gtk4_ini.read_text(encoding="utf-8")
+
+
+def test_t3code_target_apply_not_detected_malformed_and_reset(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("PIGMINT_T3_USERDATA_DIR", raising=False)
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    # 1. Not detected: renders current/t3code-theme.json cleanly without creating ~/.t3
+    rep_missing = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("t3code",))
+    assert rep_missing.ok
+    assert "not detected" in rep_missing.results[0].message.lower()
+    rendered_file = isolated_paths.current_dir / "t3code-theme.json"
+    assert rendered_file.is_file()
+    rendered_data = json.loads(rendered_file.read_text(encoding="utf-8"))
+    assert rendered_data["version"] == 1
+    assert rendered_data["name"] == "Pigmint"
+    assert rendered_data["appearance"] == "dark"
+    assert rendered_data["accent"] == rep_missing.palette.accent
+    assert rendered_data["canvas"] == rep_missing.palette.background
+    assert "sidebarRowSelected" in rendered_data["colors"]
+    assert "terminalSelection" in rendered_data["colors"]
+    assert not (isolated_paths.home / ".t3").exists()
+
+    # Clear backup so next run captures a fresh backup with T3 Code present
+    if isolated_paths.backup_file.exists():
+        isolated_paths.backup_file.unlink()
+
+    # 2. Detected with existing unrelated settings and NO prior defaultTheme
+    t3_userdata = isolated_paths.home / ".t3" / "userdata"
+    t3_userdata.mkdir(parents=True)
+    settings_path = t3_userdata / "settings.json"
+    settings_path.write_text(json.dumps({"fontSize": 15, "sidebarOpen": True}, indent=2) + "\n", encoding="utf-8")
+
+    rep_apply = engine.apply(sample_wallpapers["nordic_snow"], mode="light", only_targets=("t3code",))
+    assert rep_apply.ok
+    theme_path = t3_userdata / "themes" / "pigmint.json"
+    assert theme_path.is_file()
+    theme_json = json.loads(theme_path.read_text(encoding="utf-8"))
+    assert theme_json["appearance"] == "light"
+    after_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert after_settings["fontSize"] == 15
+    assert after_settings["sidebarOpen"] is True
+    assert after_settings["defaultTheme"] == "pigmint"
+    assert after_settings["defaultAppearance"] == "light"
+    assert after_settings["defaultThemeSetAt"].endswith("Z")
+    assert after_settings["defaultAppearanceSetAt"].endswith("Z")
+
+    # Reset removes pigmint.json and pops all 4 keys that were originally absent
+    engine.reset()
+    assert not theme_path.exists()
+    reset_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert reset_settings == {"fontSize": 15, "sidebarOpen": True}
+
+    # 3. Detected with prior defaultTheme value -> reset restores prior value
+    settings_path.write_text(
+        json.dumps(
+            {
+                "fontSize": 15,
+                "defaultTheme": "midnight",
+                "defaultThemeSetAt": "2026-01-01T00:00:00.000Z",
+                "defaultAppearance": "dark",
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rep_apply2 = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("t3code",))
+    assert rep_apply2.ok
+    engine.reset()
+    assert not theme_path.exists()
+    restored = json.loads(settings_path.read_text(encoding="utf-8"))
+    assert restored["defaultTheme"] == "midnight"
+    assert restored["defaultThemeSetAt"] == "2026-01-01T00:00:00.000Z"
+    assert restored["defaultAppearance"] == "dark"
+    assert "defaultAppearanceSetAt" not in restored
+
+    # 4. Malformed settings.json is NEVER overwritten
+    malformed = "{ not valid json"
+    settings_path.write_text(malformed, encoding="utf-8")
+    rep_bad = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("t3code",))
+    assert rep_bad.ok
+    assert "malformed" in rep_bad.results[0].message.lower()
+    assert settings_path.read_text(encoding="utf-8") == malformed
+    assert theme_path.is_file()

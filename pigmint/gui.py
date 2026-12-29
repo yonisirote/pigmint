@@ -64,7 +64,35 @@ _TARGET_LABELS: Dict[str, str] = {
     "chromium": "Helium / Chrome",
     "vscode": "VS Code",
     "apps": "btop / Qt / Zed",
+    "t3code": "T3 Code",
 }
+
+_TUNING_HELP_ENTRIES: Tuple[Tuple[str, str], ...] = (
+    (
+        "Mode",
+        "Choose Dark or Light surfaces, or Auto to match the wallpaper's brightness.",
+    ),
+    (
+        "Extract",
+        "Strategy for picking primary, secondary, and tertiary accents from your wallpaper (e.g., Vibrant = punchy, Pastel = soft, Triadic = 3-way color harmony).",
+    ),
+    (
+        "Tint",
+        "How strongly window backgrounds, panels, and cards absorb the wallpaper's color (0% = neutral charcoal/paper, 100% = rich colored surfaces).",
+    ),
+    (
+        "Saturation",
+        "Color intensity multiplier for accents, folders, and terminal colors (left = calmer/desaturated, 1.00× = natural, right = bolder/more vivid).",
+    ),
+    (
+        "Hue Shift",
+        "Rotates the whole palette around the color wheel without changing brightness (e.g., nudge orange toward red or gold, blue toward teal or violet).",
+    ),
+    (
+        "Accent Override",
+        "Pin an exact accent color instead of the auto-extracted one (or right-click any swatch below).",
+    ),
+)
 
 
 _THEME_PLACEHOLDER = "Saved Themes…"
@@ -422,6 +450,30 @@ def _build_swatch_css(palette: Palette) -> str:
     .pigmint-spinner {{
         color: {palette.accent};
     }}
+    .pigmint-popover {{
+        background-color: {palette.dialog_bg};
+        color: {palette.foreground};
+        border: 1px solid {palette.border};
+        border-radius: 10px;
+    }}
+    .pigmint-popover-title {{
+        color: {palette.accent};
+        font-weight: bold;
+        font-size: 1.0em;
+    }}
+    .pigmint-popover-item {{
+        color: {palette.foreground};
+        font-size: 0.88em;
+    }}
+    .pigmint-popover-dial {{
+        color: {palette.foreground};
+        font-weight: bold;
+        font-size: 0.88em;
+    }}
+    .pigmint-popover-tip {{
+        color: {palette.muted};
+        font-size: 0.84em;
+    }}
     """
 
 
@@ -458,6 +510,7 @@ class PigmintWindow:
         self._theme_combo_guard = False
         self._preview_mode = "all"
         self._preview_mode_buttons: Dict[str, Gtk.RadioButton] = {}
+        self._tuning_help_popover: Optional[Gtk.Popover] = None
 
         state = load_state(self.paths)
         if self.current_wallpaper is None:
@@ -763,27 +816,55 @@ class PigmintWindow:
         controls_card.set_vexpand(False)
         right.pack_start(controls_card, False, False, 0)
 
+        tuning_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tuning_title = Gtk.Label(label="Palette Tuning")
         tuning_title.set_xalign(0.0)
+        tuning_title.set_valign(Gtk.Align.CENTER)
         tuning_title.get_style_context().add_class("pigmint-section-title")
-        controls_card.pack_start(tuning_title, False, False, 0)
+        tuning_header.pack_start(tuning_title, False, False, 0)
+
+        tuning_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        tuning_actions.set_valign(Gtk.Align.CENTER)
+
+        self.tuning_help_btn = Gtk.Button(label="?")
+        self.tuning_help_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.tuning_help_btn.set_valign(Gtk.Align.CENTER)
+        self.tuning_help_btn.set_tooltip_text("What each palette tuning dial does")
+        self.tuning_help_btn.connect("clicked", self._on_tuning_help_clicked)
+        tuning_actions.pack_start(self.tuning_help_btn, False, False, 0)
+
+        self.reset_tuning_btn = Gtk.Button(label="Reset")
+        self.reset_tuning_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.reset_tuning_btn.set_valign(Gtk.Align.CENTER)
+        self.reset_tuning_btn.set_tooltip_text("Reset all tuning dials to defaults")
+        self.reset_tuning_btn.connect("clicked", self._on_reset_tuning_clicked)
+        tuning_actions.pack_start(self.reset_tuning_btn, False, False, 0)
+
+        tuning_header.pack_end(tuning_actions, False, False, 0)
+        controls_card.pack_start(tuning_header, False, False, 0)
 
         grid = Gtk.Grid(column_spacing=8, row_spacing=6)
         grid.set_hexpand(True)
         controls_card.pack_start(grid, False, False, 0)
 
-        def _form_label(text: str) -> "Gtk.Label":
+        help_by_name = dict(_TUNING_HELP_ENTRIES)
+
+        def _form_label(text: str, tooltip: Optional[str] = None) -> "Gtk.Label":
             lbl = Gtk.Label(label=text)
             lbl.set_xalign(0.0)
             lbl.set_size_request(76, -1)
             lbl.set_valign(Gtk.Align.CENTER)
+            if tooltip:
+                lbl.set_tooltip_text(tooltip)
             return lbl
 
         # Appearance mode: linked segmented toggle buttons
-        grid.attach(_form_label("Mode:"), 0, 0, 1, 1)
+        mode_tip = help_by_name["Mode"]
+        grid.attach(_form_label("Mode:", mode_tip), 0, 0, 1, 1)
         mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         mode_box.set_homogeneous(True)
         mode_box.set_hexpand(True)
+        mode_box.set_tooltip_text(mode_tip)
         mode_box.get_style_context().add_class("linked")
         self.rb_auto = Gtk.RadioButton.new_with_label_from_widget(None, "Auto")
         self.rb_dark = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Dark")
@@ -792,6 +873,7 @@ class PigmintWindow:
             rb.set_mode(False)
             rb.get_style_context().add_class("pigmint-seg-btn")
             rb.set_hexpand(True)
+            rb.set_tooltip_text(mode_tip)
             if self.config.mode == val:
                 rb.set_active(True)
         for _val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
@@ -800,27 +882,32 @@ class PigmintWindow:
         grid.attach(mode_box, 1, 0, 1, 1)
 
         # Extraction mode
-        grid.attach(_form_label("Extract:"), 0, 1, 1, 1)
+        extract_tip = help_by_name["Extract"]
+        grid.attach(_form_label("Extract:", extract_tip), 0, 1, 1, 1)
         self.extract_combo = Gtk.ComboBoxText()
         for idx, em in enumerate(EXTRACT_MODES):
             self.extract_combo.append_text(em)
             if em == self.config.extract_mode:
                 self.extract_combo.set_active(idx)
         self.extract_combo.set_hexpand(True)
+        self.extract_combo.set_tooltip_text(extract_tip)
         self.extract_combo.connect("changed", self._on_param_changed)
         grid.attach(self.extract_combo, 1, 1, 1, 1)
 
         # Surface tint
-        grid.attach(_form_label("Tint:"), 0, 2, 1, 1)
+        tint_tip = help_by_name["Tint"]
+        grid.attach(_form_label("Tint:", tint_tip), 0, 2, 1, 1)
         self.tint_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05)
         self.tint_scale.set_draw_value(False)
         self.tint_scale.set_value(self.config.surface_tint)
         self.tint_scale.set_hexpand(True)
         self.tint_scale.set_size_request(-1, 22)
+        self.tint_scale.set_tooltip_text(tint_tip)
         self.tint_readout = Gtk.Label(label=f"{int(round(self.config.surface_tint * 100))}%")
         self.tint_readout.set_width_chars(5)
         self.tint_readout.set_xalign(1.0)
         self.tint_readout.set_valign(Gtk.Align.CENTER)
+        self.tint_readout.set_tooltip_text(tint_tip)
         self.tint_scale.connect("value-changed", self._on_tint_changed)
         tint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tint_row.pack_start(self.tint_scale, True, True, 0)
@@ -828,16 +915,19 @@ class PigmintWindow:
         grid.attach(tint_row, 1, 2, 1, 1)
 
         # Saturation
-        grid.attach(_form_label("Sat:"), 0, 3, 1, 1)
+        sat_tip = help_by_name["Saturation"]
+        grid.attach(_form_label("Sat:", sat_tip), 0, 3, 1, 1)
         self.sat_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.2, 1.8, 0.05)
         self.sat_scale.set_draw_value(False)
         self.sat_scale.set_value(self.config.saturation)
         self.sat_scale.set_hexpand(True)
         self.sat_scale.set_size_request(-1, 22)
+        self.sat_scale.set_tooltip_text(sat_tip)
         self.sat_readout = Gtk.Label(label=f"{self.config.saturation:.2f}×")
         self.sat_readout.set_width_chars(5)
         self.sat_readout.set_xalign(1.0)
         self.sat_readout.set_valign(Gtk.Align.CENTER)
+        self.sat_readout.set_tooltip_text(sat_tip)
         self.sat_scale.connect("value-changed", self._on_sat_changed)
         sat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         sat_row.pack_start(self.sat_scale, True, True, 0)
@@ -845,17 +935,20 @@ class PigmintWindow:
         grid.attach(sat_row, 1, 3, 1, 1)
 
         # Hue Shift
-        grid.attach(_form_label("Hue:"), 0, 4, 1, 1)
+        hue_tip = help_by_name["Hue Shift"]
+        grid.attach(_form_label("Hue:", hue_tip), 0, 4, 1, 1)
         init_hue = _clamp_hue_shift(getattr(self.config, "hue_shift", 0.0))
         self.hue_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -60.0, 60.0, 5.0)
         self.hue_scale.set_draw_value(False)
         self.hue_scale.set_value(init_hue)
         self.hue_scale.set_hexpand(True)
         self.hue_scale.set_size_request(-1, 22)
+        self.hue_scale.set_tooltip_text(hue_tip)
         self.hue_readout = Gtk.Label(label=_format_hue_shift(init_hue))
         self.hue_readout.set_width_chars(5)
         self.hue_readout.set_xalign(1.0)
         self.hue_readout.set_valign(Gtk.Align.CENTER)
+        self.hue_readout.set_tooltip_text(hue_tip)
         self.hue_scale.connect("value-changed", self._on_hue_changed)
         hue_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         hue_row.pack_start(self.hue_scale, True, True, 0)
@@ -863,11 +956,14 @@ class PigmintWindow:
         grid.attach(hue_row, 1, 4, 1, 1)
 
         # Accent override
-        grid.attach(_form_label("Accent:"), 0, 5, 1, 1)
+        accent_tip = help_by_name["Accent Override"]
+        grid.attach(_form_label("Accent:", accent_tip), 0, 5, 1, 1)
         acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.override_check = Gtk.CheckButton(label="Custom")
+        self.override_check.set_tooltip_text(accent_tip)
         self.accent_btn = Gtk.ColorButton()
         self.accent_btn.set_valign(Gtk.Align.CENTER)
+        self.accent_btn.set_tooltip_text(accent_tip)
         try:
             self.accent_btn.set_rgba(Gdk.RGBA(0.22, 0.74, 0.97, 1.0))
         except Exception:
@@ -1066,6 +1162,7 @@ class PigmintWindow:
                 self.save_theme_btn,
                 self.delete_theme_btn,
                 self.import_theme_btn,
+                self.reset_tuning_btn,
                 self.rb_auto,
                 self.rb_dark,
                 self.rb_light,
@@ -2454,6 +2551,87 @@ class PigmintWindow:
             self._set_status(f"Accent override failed: {exc}")
             return True
 
+    def _build_tuning_help_popover(self) -> "Gtk.Popover":
+        popover = Gtk.Popover.new(self.tuning_help_btn)
+        popover.set_position(Gtk.PositionType.BOTTOM)
+        popover.set_modal(True)
+        popover.get_style_context().add_class("pigmint-popover")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(12)
+
+        title = Gtk.Label(label="Palette Tuning Guide")
+        title.set_xalign(0.0)
+        title.get_style_context().add_class("pigmint-popover-title")
+        box.pack_start(title, False, False, 0)
+
+        for dial_name, description in _TUNING_HELP_ENTRIES:
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            name_lbl = Gtk.Label(label=dial_name)
+            name_lbl.set_xalign(0.0)
+            name_lbl.get_style_context().add_class("pigmint-popover-dial")
+            row.pack_start(name_lbl, False, False, 0)
+
+            desc_lbl = Gtk.Label(label=description)
+            desc_lbl.set_xalign(0.0)
+            desc_lbl.set_line_wrap(True)
+            desc_lbl.set_max_width_chars(44)
+            desc_lbl.get_style_context().add_class("pigmint-popover-item")
+            row.pack_start(desc_lbl, False, False, 0)
+            box.pack_start(row, False, False, 0)
+
+        sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        box.pack_start(sep, False, False, 0)
+
+        tip = Gtk.Label(
+            label="Tip: Right-click any swatch to set a custom accent, or click Reset to restore defaults."
+        )
+        tip.set_xalign(0.0)
+        tip.set_line_wrap(True)
+        tip.set_max_width_chars(44)
+        tip.get_style_context().add_class("pigmint-popover-tip")
+        box.pack_start(tip, False, False, 0)
+
+        box.show_all()
+        popover.add(box)
+        return popover
+
+    def _on_tuning_help_clicked(self, _btn: "Gtk.Button") -> None:
+        try:
+            if self._tuning_help_popover is None:
+                self._tuning_help_popover = self._build_tuning_help_popover()
+            if self._tuning_help_popover.get_visible():
+                self._tuning_help_popover.popdown()
+            else:
+                self._tuning_help_popover.popup()
+        except Exception:
+            pass
+
+    def _on_reset_tuning_clicked(self, _btn: "Gtk.Button") -> None:
+        if self._busy:
+            return
+        self._param_guard = True
+        try:
+            self.rb_auto.set_active(True)
+            for idx, em in enumerate(EXTRACT_MODES):
+                if em == "auto":
+                    self.extract_combo.set_active(idx)
+                    break
+            else:
+                self.extract_combo.set_active(0)
+            self.tint_scale.set_value(0.45)
+            self.tint_readout.set_text("45%")
+            self.sat_scale.set_value(1.0)
+            self.sat_readout.set_text("1.00×")
+            self.hue_scale.set_value(0.0)
+            self.hue_readout.set_text(_format_hue_shift(0.0))
+            self.override_check.set_active(False)
+            self.accent_btn.set_sensitive(False)
+        finally:
+            self._param_guard = False
+        self._recompute_palette()
+        self._set_status("Palette tuning reset to defaults")
+
     def _on_tint_changed(self, scale: "Gtk.Scale") -> None:
         try:
             value = float(scale.get_value())
@@ -2601,7 +2779,7 @@ class PigmintWindow:
                     self.extract_combo.set_active(idx)
                     break
 
-            tint = float(getattr(self.config, "surface_tint", 0.35))
+            tint = float(getattr(self.config, "surface_tint", 0.45))
             self.tint_scale.set_value(tint)
             self.tint_readout.set_text(f"{int(round(tint * 100))}%")
 
