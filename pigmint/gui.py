@@ -18,7 +18,12 @@ from pigmint.engine import PigmintEngine
 from pigmint.oklab import hex_to_rgb
 from pigmint.palette import EXTRACT_MODES, Palette
 from pigmint.state import PigmintPaths, load_state
+from pigmint import watcher as _watcher_mod
 from pigmint.watcher import is_watcher_running
+
+_start_watcher_background = getattr(_watcher_mod, "start_watcher_background", None)
+_stop_watcher = getattr(_watcher_mod, "stop_watcher", None)
+_set_watcher_autostart = getattr(_watcher_mod, "set_watcher_autostart", None)
 
 try:
     import gi
@@ -152,28 +157,61 @@ def _clamp_hue_shift(raw: Any) -> float:
         return 0.0
 
 
-def _discover_wallpapers(home: Path) -> List[Path]:
-    exts = {".jpg", ".jpeg", ".png", ".webp"}
+_WALLPAPER_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def _discover_wallpapers(
+    home: Path, config: Optional[PigmintConfig] = None
+) -> List[Path]:
     found: List[Path] = []
     seen: set[Path] = set()
-    search_dirs = [
-        home / "Pictures",
-        home / "Pictures" / "Wallpapers",
-        Path("/usr/share/backgrounds"),
-    ]
+    cap = 80
+
+    def _add(cand: Path) -> bool:
+        if not cand.is_file() or cand.suffix.lower() not in _WALLPAPER_EXTS:
+            return False
+        try:
+            resolved = cand.resolve()
+        except Exception:
+            resolved = cand
+        if resolved in seen:
+            return False
+        seen.add(resolved)
+        found.append(cand)
+        return len(found) >= cap
+
+    # 1. Explicitly added wallpaper images (in order)
+    if config is not None:
+        for raw in getattr(config, "extra_wallpapers", []) or []:
+            try:
+                cand = Path(str(raw)).expanduser()
+            except Exception:
+                continue
+            if _add(cand):
+                return found
+
+    # 2. Directories to walk in priority order
+    search_dirs: List[Path] = []
+    if config is not None:
+        for raw_dir in getattr(config, "wallpaper_dirs", []) or []:
+            try:
+                search_dirs.append(Path(str(raw_dir)).expanduser())
+            except Exception:
+                continue
+    search_dirs.extend(
+        [
+            home / "Pictures" / "Wallpapers",
+            home / "Pictures",
+            Path("/usr/share/backgrounds"),
+        ]
+    )
     for base in search_dirs:
         if not base.is_dir():
             continue
         for root, _, files in os.walk(base):
             for fname in sorted(files):
-                if Path(fname).suffix.lower() in exts:
-                    cand = Path(root) / fname
-                    resolved = cand.resolve()
-                    if resolved in seen:
-                        continue
-                    seen.add(resolved)
-                    found.append(cand)
-                    if len(found) >= 36:
+                if Path(fname).suffix.lower() in _WALLPAPER_EXTS:
+                    if _add(Path(root) / fname):
                         return found
     return found
 
@@ -517,7 +555,7 @@ class PigmintWindow:
             if state.get("wallpaper") and Path(str(state["wallpaper"])).is_file():
                 self.current_wallpaper = Path(str(state["wallpaper"]))
             else:
-                discovered = _discover_wallpapers(self.paths.home)
+                discovered = _discover_wallpapers(self.paths.home, self.config)
                 if discovered:
                     self.current_wallpaper = discovered[0]
 
@@ -683,10 +721,52 @@ class PigmintWindow:
         left.pack_start(preview_card, True, True, 0)
 
         # 2. Compact Horizontal Wallpapers Filmstrip Card (zero vertical void)
-        gallery_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        gallery_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         gallery_card.get_style_context().add_class("pigmint-card")
         gallery_card.set_hexpand(True)
         gallery_card.set_vexpand(False)
+
+        gallery_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        gallery_header.set_hexpand(True)
+
+        gallery_title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        gallery_title_box.set_valign(Gtk.Align.CENTER)
+        gallery_title = Gtk.Label(label="Wallpapers")
+        gallery_title.set_xalign(0.0)
+        gallery_title.set_valign(Gtk.Align.CENTER)
+        gallery_title.get_style_context().add_class("pigmint-section-title")
+        gallery_title_box.pack_start(gallery_title, False, False, 0)
+
+        self.gallery_count_label = Gtk.Label(label="")
+        self.gallery_count_label.set_xalign(0.0)
+        self.gallery_count_label.set_valign(Gtk.Align.CENTER)
+        self.gallery_count_label.get_style_context().add_class("pigmint-subtitle")
+        gallery_title_box.pack_start(self.gallery_count_label, False, False, 0)
+        gallery_header.pack_start(gallery_title_box, False, False, 0)
+
+        gallery_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        gallery_actions.set_valign(Gtk.Align.CENTER)
+
+        self.add_wallpapers_btn = Gtk.Button(label="+ Add Images…")
+        self.add_wallpapers_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.add_wallpapers_btn.set_valign(Gtk.Align.CENTER)
+        self.add_wallpapers_btn.set_tooltip_text(
+            "Add one or more wallpaper images to your Pigmint gallery"
+        )
+        self.add_wallpapers_btn.connect("clicked", self._on_add_wallpapers_clicked)
+        gallery_actions.pack_start(self.add_wallpapers_btn, False, False, 0)
+
+        self.add_folder_btn = Gtk.Button(label="+ Folder…")
+        self.add_folder_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.add_folder_btn.set_valign(Gtk.Align.CENTER)
+        self.add_folder_btn.set_tooltip_text(
+            "Add a folder of wallpapers to your Pigmint gallery"
+        )
+        self.add_folder_btn.connect("clicked", self._on_add_folder_clicked)
+        gallery_actions.pack_start(self.add_folder_btn, False, False, 0)
+
+        gallery_header.pack_end(gallery_actions, False, False, 0)
+        gallery_card.pack_start(gallery_header, False, False, 0)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
@@ -1050,10 +1130,16 @@ class PigmintWindow:
         bottom_bar.set_size_request(-1, 38)
         outer.pack_end(bottom_bar, False, False, 0)
 
+        watch_tooltip = (
+            "Automatically re-theme Linux Mint whenever you change your desktop "
+            "wallpaper outside Pigmint (e.g., from Mint Backgrounds or Nemo)."
+        )
         watch_lbl = Gtk.Label(label="Auto-Watch Wallpaper")
         watch_lbl.set_valign(Gtk.Align.CENTER)
+        watch_lbl.set_tooltip_text(watch_tooltip)
         self.watch_switch = Gtk.Switch()
         self.watch_switch.set_valign(Gtk.Align.CENTER)
+        self.watch_switch.set_tooltip_text(watch_tooltip)
         self._external_watcher = is_watcher_running(self.paths)
         if self._external_watcher:
             self.watch_switch.set_active(True)
@@ -1158,6 +1244,8 @@ class PigmintWindow:
                 self.reset_btn,
                 self.choose_btn,
                 self.shuffle_btn,
+                self.add_wallpapers_btn,
+                self.add_folder_btn,
                 self.theme_combo,
                 self.save_theme_btn,
                 self.delete_theme_btn,
@@ -1317,15 +1405,55 @@ class PigmintWindow:
             return False
         return False
 
+    def _update_gallery_count(self) -> None:
+        try:
+            count = len(self._gallery_tiles)
+            self.gallery_count_label.set_text(f"({count})" if count > 0 else "")
+        except Exception:
+            pass
+
+    def _persist_extra_wallpapers(self, paths: List[Path]) -> None:
+        if not hasattr(self.config, "extra_wallpapers"):
+            return
+        extra = getattr(self.config, "extra_wallpapers", None)
+        if not isinstance(extra, list):
+            extra = []
+            try:
+                setattr(self.config, "extra_wallpapers", extra)
+            except Exception:
+                return
+        changed = False
+        existing_resolved: set[str] = set()
+        for item in extra:
+            try:
+                existing_resolved.add(str(Path(str(item)).expanduser().resolve()))
+            except Exception:
+                existing_resolved.add(str(item))
+        for p in paths:
+            try:
+                resolved = str(p.expanduser().resolve())
+            except Exception:
+                resolved = str(p)
+            if resolved not in existing_resolved:
+                extra.append(resolved)
+                existing_resolved.add(resolved)
+                changed = True
+        if changed:
+            try:
+                self.config.save(self.paths.config_file)
+            except Exception:
+                pass
+
     def _populate_gallery(self) -> None:
         self._gallery_tiles.clear()
         self._active_tile = None
-        wallpapers = _discover_wallpapers(self.paths.home)
+        wallpapers = _discover_wallpapers(self.paths.home, self.config)
         if self.current_wallpaper is not None and self.current_wallpaper.is_file():
             if not any(_paths_equal(wp, self.current_wallpaper) for wp in wallpapers):
                 wallpapers.insert(0, self.current_wallpaper)
         for wp in wallpapers:
             self._add_gallery_tile(wp)
+        self._update_gallery_count()
         if wallpapers:
             threading.Thread(
                 target=self._load_gallery_thumbnails,
@@ -1370,6 +1498,7 @@ class PigmintWindow:
         self.gallery_box.pack_start(tile, False, False, 0)
         tile.show_all()
         self._gallery_tiles.append((wp, tile))
+        self._update_gallery_count()
         return True
 
     def _load_gallery_thumbnails(self, wallpapers: List[Path]) -> None:
@@ -2667,7 +2796,7 @@ class PigmintWindow:
             return
         candidates: List[Path] = []
         seen: set[Path] = set()
-        sources = list(_discover_wallpapers(self.paths.home))
+        sources = list(_discover_wallpapers(self.paths.home, self.config))
         sources.extend(wp for wp, _tile in self._gallery_tiles)
         for wp in sources:
             if not wp.is_file():
@@ -3135,6 +3264,132 @@ class PigmintWindow:
             pass
         return False
 
+    def _on_add_wallpapers_clicked(self, _btn: "Gtk.Button") -> None:
+        if self._busy:
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Add Wallpaper Images",
+            parent=self.window,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.set_select_multiple(True)
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
+        )
+        img_filter = Gtk.FileFilter()
+        img_filter.set_name("Images (PNG, JPG, WebP)")
+        for pat in (
+            "*.png",
+            "*.jpg",
+            "*.jpeg",
+            "*.webp",
+            "*.PNG",
+            "*.JPG",
+            "*.JPEG",
+            "*.WEBP",
+        ):
+            img_filter.add_pattern(pat)
+        dialog.add_filter(img_filter)
+        all_filter = Gtk.FileFilter()
+        all_filter.set_name("All files")
+        all_filter.add_pattern("*")
+        dialog.add_filter(all_filter)
+        try:
+            response = dialog.run()
+            filenames = (
+                dialog.get_filenames() if response == Gtk.ResponseType.OK else []
+            )
+        finally:
+            dialog.destroy()
+        chosen = [Path(f) for f in filenames if f and Path(f).is_file()]
+        if not chosen:
+            return
+        self._persist_extra_wallpapers(chosen)
+        added_paths: List[Path] = []
+        for wp in chosen:
+            if self._add_gallery_tile(wp):
+                added_paths.append(wp)
+        if added_paths:
+            threading.Thread(
+                target=self._load_gallery_thumbnails,
+                args=(list(added_paths),),
+                daemon=True,
+            ).start()
+        self._select_wallpaper(chosen[0])
+        self._set_status(f"Added {len(chosen)} wallpaper(s)")
+
+    def _on_add_folder_clicked(self, _btn: "Gtk.Button") -> None:
+        if self._busy:
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Add Wallpaper Folder",
+            parent=self.window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OPEN, Gtk.ResponseType.OK,
+        )
+        try:
+            response = dialog.run()
+            filename = (
+                dialog.get_filename() if response == Gtk.ResponseType.OK else None
+            )
+        finally:
+            dialog.destroy()
+        if not filename:
+            return
+        folder = Path(filename)
+        if not folder.is_dir():
+            return
+        if hasattr(self.config, "wallpaper_dirs"):
+            dirs = getattr(self.config, "wallpaper_dirs", None)
+            if not isinstance(dirs, list):
+                dirs = []
+                try:
+                    setattr(self.config, "wallpaper_dirs", dirs)
+                except Exception:
+                    dirs = None
+            if dirs is not None:
+                try:
+                    resolved_folder = str(folder.expanduser().resolve())
+                except Exception:
+                    resolved_folder = str(folder)
+                existing_dirs = set()
+                for item in dirs:
+                    try:
+                        existing_dirs.add(str(Path(str(item)).expanduser().resolve()))
+                    except Exception:
+                        existing_dirs.add(str(item))
+                if resolved_folder not in existing_dirs:
+                    dirs.append(resolved_folder)
+                    try:
+                        self.config.save(self.paths.config_file)
+                    except Exception:
+                        pass
+        found_images: List[Path] = []
+        for root, _, files in os.walk(folder):
+            for fname in sorted(files):
+                cand = Path(root) / fname
+                if cand.suffix.lower() in _WALLPAPER_EXTS and cand.is_file():
+                    found_images.append(cand)
+        new_paths: List[Path] = []
+        for wp in found_images:
+            if self._add_gallery_tile(wp):
+                new_paths.append(wp)
+        if new_paths:
+            threading.Thread(
+                target=self._load_gallery_thumbnails,
+                args=(list(new_paths),),
+                daemon=True,
+            ).start()
+            if self.current_wallpaper is None:
+                self._select_wallpaper(new_paths[0])
+        self._set_status(
+            f"Added folder '{folder.name}' ({len(new_paths)} new wallpaper(s))"
+        )
+
     def _on_choose_wallpaper(self, _btn: "Gtk.Button") -> None:
         dialog = Gtk.FileChooserDialog(
             title="Select Wallpaper Image",
@@ -3147,7 +3402,7 @@ class PigmintWindow:
         )
         filt = Gtk.FileFilter()
         filt.set_name("Images (PNG, JPG, WebP)")
-        for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.PNG", "*.JPG", "*.JPEG"):
+        for pat in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.PNG", "*.JPG", "*.JPEG", "*.WEBP"):
             filt.add_pattern(pat)
         dialog.add_filter(filt)
         try:
@@ -3157,6 +3412,7 @@ class PigmintWindow:
             dialog.destroy()
         if chosen is not None:
             if self._add_gallery_tile(chosen):
+                self._persist_extra_wallpapers([chosen])
                 threading.Thread(
                     target=self._load_gallery_thumbnails,
                     args=([chosen],),
@@ -3444,44 +3700,66 @@ class PigmintWindow:
         if self._watch_guard:
             return
         if switch.get_active():
-            if self._watch_proc is not None and self._watch_proc.poll() is None:
-                return
-            if is_watcher_running(self.paths):
-                self._set_status("Auto-watch already running")
-                return
-            self._watch_proc = subprocess.Popen(
-                [sys.executable, "-m", "pigmint", "watch"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+            if callable(_set_watcher_autostart):
+                try:
+                    _set_watcher_autostart(self.paths, True)
+                except Exception:
+                    pass
+            started = False
+            if callable(_start_watcher_background):
+                try:
+                    proc = _start_watcher_background(self.paths)
+                    if isinstance(proc, subprocess.Popen):
+                        self._watch_proc = proc
+                    started = True
+                except Exception:
+                    started = False
+            if not started and not is_watcher_running(self.paths):
+                try:
+                    self._watch_proc = subprocess.Popen(
+                        [sys.executable, "-m", "pigmint", "watch"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception as exc:
+                    self._set_status(f"Could not start auto-watch: {exc}")
+                    return
+            self._set_status(
+                "Auto-watch active — listens for desktop wallpaper changes"
             )
-            self._set_status("Auto-watch active")
         else:
-            own_running = (
-                self._watch_proc is not None and self._watch_proc.poll() is None
-            )
-            if own_running:
-                self._watch_proc.terminate()
+            if callable(_set_watcher_autostart):
+                try:
+                    _set_watcher_autostart(self.paths, False)
+                except Exception:
+                    pass
+            if self._watch_proc is not None and self._watch_proc.poll() is None:
+                try:
+                    self._watch_proc.terminate()
+                except Exception:
+                    pass
                 self._watch_proc = None
-                self._set_status("Auto-watch stopped")
-            elif is_watcher_running(self.paths):
+            if callable(_stop_watcher):
+                try:
+                    _stop_watcher(self.paths)
+                except Exception:
+                    pass
+            if is_watcher_running(self.paths):
                 self._watch_guard = True
                 try:
                     switch.set_active(True)
                 finally:
                     self._watch_guard = False
-                self._set_status("Auto-watch is managed by autostart/systemd")
+                self._set_status("Could not stop external watcher")
             else:
-                self._set_status("Auto-watch already off")
+                self._set_status("Auto-watch stopped")
 
     def _on_destroy(self, _widget: object) -> None:
         self._destroyed = True
         self._extract_gen += 1
         self._cancel_recompute_timer()
-        try:
-            if self._watch_proc is not None and self._watch_proc.poll() is None:
-                self._watch_proc.terminate()
-        except Exception:
-            pass
         try:
             Gtk.main_quit()
         except Exception:

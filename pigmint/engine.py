@@ -853,13 +853,27 @@ class PigmintEngine:
     ) -> ApplyReport:
         """Discover local wallpapers and apply the next (or random) one."""
         exts = {".png", ".jpg", ".jpeg", ".webp"}
-        search_dirs = (
+        search_dirs: List[Path] = [
             self.paths.home / "Pictures" / "Wallpapers",
             self.paths.home / "Pictures",
             _SYSTEM_BACKGROUNDS_DIR,
-        )
+        ]
+        for extra_dir in self.config.wallpaper_dirs:
+            search_dirs.append(Path(extra_dir).expanduser())
+
         seen: set[Path] = set()
         candidates: List[Path] = []
+        for extra_file in self.config.extra_wallpapers:
+            item = Path(extra_file).expanduser()
+            if not item.is_file() or item.suffix.lower() not in exts:
+                continue
+            try:
+                resolved = item.resolve()
+            except OSError:
+                continue
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(resolved)
         for root in search_dirs:
             if not root.is_dir():
                 continue

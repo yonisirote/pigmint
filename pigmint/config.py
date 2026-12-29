@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 try:
     import tomllib
@@ -41,6 +42,22 @@ def _parse_bool(value: object, default: bool = False) -> bool:
     return default
 
 
+def _clean_str_list(value: object) -> List[str]:
+    """Normalize a list of strings: strip whitespace, drop empties, deduplicate preserving order."""
+    if not isinstance(value, list):
+        return []
+    seen: set[str] = set()
+    cleaned: List[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        s = item.strip()
+        if s and s not in seen:
+            seen.add(s)
+            cleaned.append(s)
+    return cleaned
+
+
 @dataclass
 class PigmintConfig:
     """User configuration persisted in ~/.config/pigmint/config.toml."""
@@ -53,6 +70,8 @@ class PigmintConfig:
     hue_shift: float = 0.0
     watch_debounce_ms: int = 400
     osc_broadcast: bool = False
+    wallpaper_dirs: List[str] = field(default_factory=list)
+    extra_wallpapers: List[str] = field(default_factory=list)
     targets: Dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_TARGETS))
 
     def validate(self) -> "PigmintConfig":
@@ -67,6 +86,8 @@ class PigmintConfig:
         self.hue_shift = max(-180.0, min(180.0, float(self.hue_shift)))
         self.watch_debounce_ms = max(100, min(10000, int(self.watch_debounce_ms)))
         self.osc_broadcast = _parse_bool(self.osc_broadcast, False)
+        self.wallpaper_dirs = _clean_str_list(self.wallpaper_dirs)
+        self.extra_wallpapers = _clean_str_list(self.extra_wallpapers)
         merged = dict(DEFAULT_TARGETS)
         merged.update(
             {k: _parse_bool(v, DEFAULT_TARGETS[k]) for k, v in self.targets.items() if k in DEFAULT_TARGETS}
@@ -85,6 +106,8 @@ class PigmintConfig:
             f"hue_shift = {self.hue_shift:.2f}",
             f"watch_debounce_ms = {self.watch_debounce_ms}",
             f"osc_broadcast = {'true' if self.osc_broadcast else 'false'}",
+            f"wallpaper_dirs = {json.dumps(self.wallpaper_dirs)}",
+            f"extra_wallpapers = {json.dumps(self.extra_wallpapers)}",
             "",
             "[targets]",
         ]
@@ -125,6 +148,8 @@ class PigmintConfig:
                 hue_shift=float(raw.get("hue_shift", 0.0)),
                 watch_debounce_ms=int(raw.get("watch_debounce_ms", 400)),
                 osc_broadcast=_parse_bool(raw.get("osc_broadcast", False), False),
+                wallpaper_dirs=_clean_str_list(raw.get("wallpaper_dirs")),
+                extra_wallpapers=_clean_str_list(raw.get("extra_wallpapers")),
                 targets=targets,
             ).validate()
         except (tomllib.TOMLDecodeError, OSError, ValueError, TypeError) as exc:

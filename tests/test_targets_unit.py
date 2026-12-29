@@ -2037,3 +2037,212 @@ def test_custom_accent_override_keeps_ansi_semantic_swatches_stable(
     overridden = extract_palette(wp, mode="dark", accent_override="#6c7086")
     for role in ("red", "green", "yellow", "blue", "magenta", "cyan"):
         assert getattr(overridden, role) == getattr(base, role)
+
+
+def test_watcher_uses_stdbuf_writes_pid_and_toggles_autostart(
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    import signal
+    import sys
+    import time
+
+    from pigmint.watcher import (
+        is_watcher_running,
+        set_watcher_autostart,
+        stop_watcher,
+    )
+
+    monkeypatch.setenv("PIGMINT_SKIP_SYSTEMCTL", "1")
+
+    # 1. WallpaperWatcher.run() prepends `stdbuf -oL` when available and writes PID to watcher.lock
+    captured_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.stdout = iter([])
+            self._rc = 1
+
+        def poll(self):
+            return self._rc
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout=None):
+            return self._rc
+
+        def kill(self) -> None:
+            pass
+
+    def _fake_popen(cmd, **_kwargs):
+        captured_cmds.append(list(cmd))
+        return _FakeProc()
+
+    with monkeypatch.context() as mp:
+        mp.setattr("pigmint.watcher.shutil.which", lambda name: "/usr/bin/stdbuf" if name == "stdbuf" else None)
+        mp.setattr("pigmint.watcher.subprocess.Popen", _fake_popen)
+
+        engine = PigmintEngine(
+            paths=isolated_paths,
+            config=PigmintConfig(),
+            gsettings=fake_gsettings,
+            system_themes_dir=tmp_path / "no_themes",
+            system_icons_dir=tmp_path / "no_icons",
+        )
+        watcher = WallpaperWatcher(engine, debounce_ms=50)
+        rc = watcher.run()
+    assert rc == 1
+    assert captured_cmds == [
+        ["/usr/bin/stdbuf", "-oL", "gsettings", "monitor", "org.cinnamon.desktop.background", "picture-uri"]
+    ]
+    assert isolated_paths.watcher_lock_file.read_text(encoding="utf-8").strip() == str(os.getpid())
+
+    # 2. stop_watcher() refuses to kill an unrelated PID (cmdline without "pigmint")
+    isolated_paths.state_dir.mkdir(parents=True, exist_ok=True)
+    helper_script_unrelated = (
+        "import fcntl, os, sys, time; "
+        "f = open(sys.argv[1], 'w'); "
+        "fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); "
+        "f.write(f'{os.getpid()}\\n'); f.flush(); "
+        "time.sleep(10)"
+    )
+    unrelated_proc = subprocess.Popen(
+        [sys.executable, "-c", helper_script_unrelated, str(isolated_paths.watcher_lock_file)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not is_watcher_running(isolated_paths):
+            time.sleep(0.05)
+        assert is_watcher_running(isolated_paths)
+
+        # Mock /proc/<pid>/cmdline to simulate an unrelated recycled PID (venv path itself contains "pigmint")
+        real_read_bytes = Path.read_bytes
+
+        def _fake_read_bytes(self: Path) -> bytes:
+            if self == Path(f"/proc/{unrelated_proc.pid}/cmdline"):
+                return b"/usr/bin/sleep\x0010\x00"
+            return real_read_bytes(self)
+
+        killed_pids: list[int] = []
+        real_kill = os.kill
+
+        def _spy_kill(pid: int, sig: int) -> None:
+            killed_pids.append(pid)
+            real_kill(pid, sig)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "read_bytes", _fake_read_bytes)
+            mp.setattr("pigmint.watcher.os.kill", _spy_kill)
+            mp.setattr("pigmint.watcher.time.sleep", lambda _s: None)
+            assert stop_watcher(isolated_paths) is False
+        assert unrelated_proc.poll() is None
+        assert killed_pids == []
+    finally:
+        unrelated_proc.send_signal(signal.SIGTERM)
+        unrelated_proc.wait(timeout=3)
+
+    # 3. stop_watcher() succeeds on a real subprocess holding the lock with "pigmint" in cmdline
+    helper_script_pigmint = (
+        "# pigmint watcher mock\n"
+        "import fcntl, os, sys, time\n"
+        "f = open(sys.argv[1], 'w')\n"
+        "fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "f.write(f'{os.getpid()}\\n'); f.flush()\n"
+        "time.sleep(10)\n"
+    )
+    watcher_proc = subprocess.Popen(
+        [sys.executable, "-c", helper_script_pigmint, str(isolated_paths.watcher_lock_file)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not is_watcher_running(isolated_paths):
+            time.sleep(0.05)
+        assert is_watcher_running(isolated_paths)
+        assert stop_watcher(isolated_paths) is True
+        assert watcher_proc.wait(timeout=3) != 0 or watcher_proc.returncode is not None
+        assert not is_watcher_running(isolated_paths)
+    finally:
+        if watcher_proc.poll() is None:
+            watcher_proc.kill()
+            watcher_proc.wait(timeout=3)
+
+    # 4. set_watcher_autostart() inserts and toggles X-GNOME-Autostart-enabled cleanly
+    autostart_dir = isolated_paths.config_dir.parent / "autostart"
+    autostart_dir.mkdir(parents=True, exist_ok=True)
+    desktop = autostart_dir / "pigmint-watcher.desktop"
+    desktop.write_text("[Desktop Entry]\nType=Application\nName=Pigmint Watcher\n", encoding="utf-8")
+
+    set_watcher_autostart(isolated_paths, False)
+    content = desktop.read_text(encoding="utf-8")
+    assert "Name=Pigmint Watcher" in content
+    assert content.count("X-GNOME-Autostart-enabled=false") == 1
+
+    set_watcher_autostart(isolated_paths, True)
+    content = desktop.read_text(encoding="utf-8")
+    assert "Name=Pigmint Watcher" in content
+    assert "X-GNOME-Autostart-enabled=false" not in content
+    assert content.count("X-GNOME-Autostart-enabled=true") == 1
+
+
+def test_config_wallpaper_dirs_and_extra_wallpapers_roundtrip_and_cycle(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    custom_dir = tmp_path / "My Wallpapers"
+    custom_dir.mkdir()
+    wp_in_dir = custom_dir / "dir wall 1.png"
+    wp_in_dir.write_bytes(sample_wallpapers["sunset_cyber"].read_bytes())
+
+    extra_dir = tmp_path / "Single Shots"
+    extra_dir.mkdir()
+    extra_wp = extra_dir / "extra wall 2.png"
+    extra_wp.write_bytes(sample_wallpapers["ocean_forest"].read_bytes())
+
+    # Include duplicates and empty strings to verify validate() cleaning
+    cfg = PigmintConfig(
+        wallpaper_dirs=[str(custom_dir), "", f"  {custom_dir}  "],
+        extra_wallpapers=[str(extra_wp), "   ", str(extra_wp)],
+    )
+    cfg.save(isolated_paths.config_file)
+
+    loaded = PigmintConfig.load(isolated_paths.config_file)
+    assert loaded.wallpaper_dirs == [str(custom_dir)]
+    assert loaded.extra_wallpapers == [str(extra_wp)]
+
+    # Isolate system backgrounds dir so cycle_wallpaper only sees our configured sources
+    empty_sys_bg = tmp_path / "empty_sys_bg"
+    empty_sys_bg.mkdir()
+    monkeypatch.setattr("pigmint.engine._SYSTEM_BACKGROUNDS_DIR", empty_sys_bg)
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=loaded,
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    rep1 = engine.cycle_wallpaper()
+    assert rep1.ok
+    picked1 = Path(rep1.palette.wallpaper).resolve()
+
+    rep2 = engine.cycle_wallpaper()
+    assert rep2.ok
+    picked2 = Path(rep2.palette.wallpaper).resolve()
+
+    assert {picked1, picked2} == {wp_in_dir.resolve(), extra_wp.resolve()}
+
+    # Third cycle wraps around (only 2 unique candidates even with duplicates in config)
+    rep3 = engine.cycle_wallpaper()
+    assert rep3.ok
+    assert Path(rep3.palette.wallpaper).resolve() == picked1

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import fcntl
+import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -91,6 +93,121 @@ def is_watcher_running(paths: PigmintPaths) -> bool:
         return False
 
 
+def start_watcher_background(paths: PigmintPaths) -> bool:
+    """Spawn `python -m pigmint watch` in the background if not already running."""
+    if is_watcher_running(paths):
+        return True
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "pigmint", "watch"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return False
+    deadline = time.monotonic() + 0.8
+    while time.monotonic() < deadline:
+        if is_watcher_running(paths):
+            return True
+        rc = proc.poll()
+        if rc is not None:
+            return rc == 0
+        time.sleep(0.05)
+    return is_watcher_running(paths) or proc.poll() is None
+
+
+def stop_watcher(paths: PigmintPaths) -> bool:
+    """Stop a running Pigmint watcher (via systemd if active, then verified PID SIGTERM)."""
+    if not is_watcher_running(paths):
+        return False
+
+    systemctl = shutil.which("systemctl")
+    if systemctl and os.environ.get("PIGMINT_SKIP_SYSTEMCTL") != "1":
+        try:
+            check = subprocess.run(
+                [systemctl, "--user", "is-active", "--quiet", "pigmint-watcher.service"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
+            )
+            if check.returncode == 0:
+                subprocess.run(
+                    [systemctl, "--user", "stop", "pigmint-watcher.service"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    check=False,
+                )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if is_watcher_running(paths) and paths.watcher_lock_file.is_file():
+        pid: Optional[int] = None
+        try:
+            raw_pid = paths.watcher_lock_file.read_text(encoding="utf-8").strip()
+            if raw_pid:
+                parsed = int(raw_pid)
+                if parsed > 0 and parsed != os.getpid():
+                    pid = parsed
+        except (OSError, ValueError):
+            pid = None
+
+        if pid is not None:
+            should_kill = True
+            proc_root = Path("/proc")
+            if proc_root.is_dir():
+                cmdline_path = proc_root / str(pid) / "cmdline"
+                try:
+                    cmdline = cmdline_path.read_bytes().decode("utf-8", errors="ignore")
+                    should_kill = "pigmint" in cmdline
+                except OSError:
+                    should_kill = False
+            if should_kill:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if not is_watcher_running(paths):
+            return True
+        time.sleep(0.05)
+    return not is_watcher_running(paths)
+
+
+def set_watcher_autostart(paths: PigmintPaths, enabled: bool) -> None:
+    """Update or insert X-GNOME-Autostart-enabled in the user's autostart desktop file."""
+    desktop = paths.config_dir.parent / "autostart" / "pigmint-watcher.desktop"
+    if not desktop.is_file():
+        return
+    try:
+        content = desktop.read_text(encoding="utf-8")
+    except OSError:
+        return
+    target_line = f"X-GNOME-Autostart-enabled={'true' if enabled else 'false'}"
+    lines = content.splitlines()
+    updated = False
+    new_lines = []
+    for line in lines:
+        if line.strip().startswith("X-GNOME-Autostart-enabled="):
+            if not updated:
+                new_lines.append(target_line)
+                updated = True
+        else:
+            new_lines.append(line)
+    if not updated:
+        new_lines.append(target_line)
+    tmp = desktop.with_name(f".{desktop.name}.pigmint-tmp")
+    tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    tmp.replace(desktop)
+
+
 class WallpaperWatcher:
     """Watches Cinnamon `picture-uri` changes, debounces bursts, and triggers Pigmint."""
 
@@ -160,8 +277,18 @@ class WallpaperWatcher:
             print("[pigmint-watch] Another watcher instance is already running; exiting.", file=sys.stderr)
             return 2
 
+        lock_fh.seek(0)
+        lock_fh.truncate()
+        lock_fh.write(f"{os.getpid()}\n")
+        lock_fh.flush()
+
+        cmd = ["gsettings", "monitor", schema, "picture-uri"]
+        stdbuf = shutil.which("stdbuf")
+        if stdbuf:
+            cmd = [stdbuf, "-oL", *cmd]
+
         proc = subprocess.Popen(
-            ["gsettings", "monitor", schema, "picture-uri"],
+            cmd,
             stdout=subprocess.PIPE,
             stderr=None,
             text=True,
@@ -172,16 +299,24 @@ class WallpaperWatcher:
         stop_requested = False
         pending_line: Optional[str] = None
         due_time: float = 0.0
+        last_polled_uri: Optional[str] = None
 
         def _worker() -> None:
-            nonlocal pending_line
+            nonlocal pending_line, last_polled_uri
             while True:
+                do_poll = False
+                raw: Optional[str] = None
                 with cond:
                     while True:
                         if stop_requested:
                             return
                         if pending_line is None:
-                            cond.wait()
+                            notified = cond.wait(timeout=2.0)
+                            if stop_requested:
+                                return
+                            if not notified and pending_line is None:
+                                do_poll = True
+                                break
                             continue
                         remaining = due_time - time.monotonic()
                         if remaining <= 0:
@@ -189,6 +324,22 @@ class WallpaperWatcher:
                             pending_line = None
                             break
                         cond.wait(timeout=remaining)
+                if do_poll:
+                    try:
+                        polled = self.engine.gsettings.get(schema, "picture-uri")
+                        if polled and polled != last_polled_uri:
+                            last_polled_uri = polled
+                            applied = self.handle_uri_event(polled)
+                            if applied:
+                                print(
+                                    f"[pigmint-watch] Applied theme for {parse_picture_uri(polled)}",
+                                    flush=True,
+                                )
+                    except Exception:
+                        pass
+                    continue
+                if raw is None:
+                    continue
                 try:
                     applied = self.handle_uri_event(raw)
                     if applied:
