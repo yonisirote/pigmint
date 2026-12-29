@@ -1899,10 +1899,10 @@ def test_t3code_target_apply_not_detected_malformed_and_reset(
     assert rendered_data["name"] == "Pigmint"
     assert rendered_data["appearance"] == "dark"
     assert rendered_data["accent"] == rep_missing.palette.accent
-    # Dark mode T3 Code canvas is lifted above near-black terminal bg to match T3 Code's dark hierarchy
+    # Dark mode T3 Code canvas is lifted above near-black terminal bg and aligned with Cinnamon/Helium
     canvas_l = rgb_to_oklch(hex_to_rgb(rendered_data["canvas"]))[0]
     bg_l = rgb_to_oklch(hex_to_rgb(rep_missing.palette.background))[0]
-    assert canvas_l >= 0.22
+    assert 0.19 <= canvas_l <= 0.23
     assert canvas_l > bg_l
     assert rendered_data["colors"]["messageAction"] == rep_missing.palette.accent
     assert rendered_data["variants"]["light"] == rendered_data["colors"]
@@ -2009,8 +2009,8 @@ def test_chromium_policy_color_matches_dark_and_light_surface_brightness(
     assert dark_policy["BrowserColorScheme"] == "dark"
     dark_l, dark_c, _ = rgb_to_oklch(hex_to_rgb(dark_policy["BrowserThemeColor"]))
     assert dark_policy["BrowserThemeColor"] != rep_dark.palette.accent
-    assert 0.16 <= dark_l <= 0.25
-    assert dark_c <= 0.06
+    assert 0.13 <= dark_l <= 0.18
+    assert dark_c <= 0.035
 
     # Light mode must emit a genuinely light softly-tinted BrowserThemeColor
     rep_light = engine.apply(
@@ -2024,5 +2024,16 @@ def test_chromium_policy_color_matches_dark_and_light_surface_brightness(
     assert light_policy["BrowserColorScheme"] == "light"
     light_l, light_c, _ = rgb_to_oklch(hex_to_rgb(light_policy["BrowserThemeColor"]))
     assert light_policy["BrowserThemeColor"] != rep_light.palette.accent
-    assert light_l >= 0.87
-    assert light_c <= 0.05
+    assert light_l >= 0.91
+    assert light_c <= 0.025
+
+
+def test_custom_accent_override_keeps_ansi_semantic_swatches_stable(
+    sample_wallpapers: dict[str, Path],
+) -> None:
+    wp = sample_wallpapers["sunset_cyber"]
+    base = extract_palette(wp, mode="dark")
+    # Pick a muted/neutral custom accent; Red/Green/Yellow/Blue/Magenta/Cyan must stay unchanged
+    overridden = extract_palette(wp, mode="dark", accent_override="#6c7086")
+    for role in ("red", "green", "yellow", "blue", "magenta", "cyan"):
+        assert getattr(overridden, role) == getattr(base, role)

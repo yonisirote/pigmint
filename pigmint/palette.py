@@ -564,11 +564,13 @@ def _build_ansi_palette(
     is_dark: bool,
     saturation: float,
     extract_mode: str,
+    ansi_chroma_ref: Optional[float] = None,
 ) -> Dict[str, str]:
     """Build harmonized, contrast-checked semantic + 16-color ANSI palette."""
     cluster_lch = [rgb_to_oklch(oklab_to_rgb(lab)) for lab, _ in clusters]
     _, C_acc, _ = rgb_to_oklch(hex_to_rgb(accent))
-    base_chroma = max(0.08, min(0.19, C_acc * 0.88 * saturation))
+    ref_chroma = C_acc if ansi_chroma_ref is None else ansi_chroma_ref
+    base_chroma = max(0.08, min(0.19, ref_chroma * 0.88 * saturation))
     if extract_mode == "pastel":
         base_chroma = min(0.13, base_chroma * 0.8)
     elif extract_mode == "muted":
@@ -914,6 +916,7 @@ def build_palette_from_colors(
     extracted_swatches: Optional[List[str]] = None,
     overrides: Optional[Dict[str, object]] = None,
     apply_hue_shift: bool = True,
+    ansi_chroma_ref: Optional[float] = None,
 ) -> Palette:
     """Construct a complete, WCAG-verified Palette from accent and surface seed colors."""
     is_dark = mode != "light"
@@ -1028,6 +1031,7 @@ def build_palette_from_colors(
         is_dark=is_dark,
         saturation=sat,
         extract_mode=extract_mode,
+        ansi_chroma_ref=ansi_chroma_ref,
     )
 
     data: Dict[str, object] = {
@@ -1111,6 +1115,11 @@ def extract_palette(
     # Choose dominant background hue seed from largest weight cluster
     bg_seed = rgb_to_hex(oklab_to_rgb(clusters[0][0]))
 
+    best_lab, _ = max(clusters, key=lambda item: _score_accent_cluster(item[0], item[1], extract_mode))
+    raw_accent = rgb_to_hex(oklab_to_rgb(best_lab))
+    extracted_accent_hex = _apply_extract_style(raw_accent, extract_mode, saturation, is_dark)
+    _, extracted_chroma, _ = rgb_to_oklch(hex_to_rgb(extracted_accent_hex))
+
     if accent_override:
         accent_hex = rgb_to_hex(hex_to_rgb(accent_override))
         if abs(hs) > 1e-6:
@@ -1118,9 +1127,7 @@ def extract_palette(
             clusters = [(_rotate_oklab_hue(lab, hs), w) for lab, w in clusters]
         apply_hue_shift = False
     else:
-        best_lab, _ = max(clusters, key=lambda item: _score_accent_cluster(item[0], item[1], extract_mode))
-        raw_accent = rgb_to_hex(oklab_to_rgb(best_lab))
-        accent_hex = _apply_extract_style(raw_accent, extract_mode, saturation, is_dark)
+        accent_hex = extracted_accent_hex
         apply_hue_shift = True
 
     return build_palette_from_colors(
@@ -1135,4 +1142,5 @@ def extract_palette(
         clusters=clusters,
         extracted_swatches=swatches,
         apply_hue_shift=apply_hue_shift,
+        ansi_chroma_ref=extracted_chroma,
     )
