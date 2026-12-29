@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from pigmint.oklab import hex_to_rgb, mix_oklab, oklch_to_rgb, pick_on_color, rgb_to_hex, rgb_to_oklch
+from pigmint.palette import Palette
 from pigmint.state import PigmintPaths
 from pigmint.targets.base import TargetContext, TargetResult, atomic_write_text
 from pigmint.templates import render_named_template
@@ -19,6 +21,166 @@ _SETTINGS_KEYS = (
     "defaultAppearance",
     "defaultAppearanceSetAt",
 )
+
+
+def _surface_tone(base_hex: str, accent_hex: str, target_L: float, accent_blend: float = 0.0, min_chroma: float = 0.0) -> str:
+    """Place a surface hex at target OKLab lightness with optional accent warmth."""
+    seed = mix_oklab(base_hex, accent_hex, accent_blend) if accent_blend > 0.0 else base_hex
+    _L, C, H = rgb_to_oklch(hex_to_rgb(seed))
+    if C < min_chroma:
+        _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent_hex))
+        if C_acc >= 0.02:
+            C = min(min_chroma, C_acc * 0.35)
+            H = H_acc
+    return rgb_to_hex(oklch_to_rgb((max(0.05, min(0.99, target_L)), min(0.09, C), H)))
+
+
+def build_t3code_theme_dict(palette: Palette) -> Dict[str, object]:
+    """Build a T3 Code v1 environment theme calibrated to T3 Code's surface hierarchy.
+
+    T3 Code's built-in colored dark themes (T3 Chat, Grove, Ocean, Ember, Iris) use
+    readable elevated surfaces (canvas L≈0.23, surface L≈0.27, controls L≈0.31) rather
+    than near-black terminal backgrounds. We calibrate dark mode to that hierarchy so
+    themes stay vibrant and legible, and populate `variants[opposite_mode]` with the
+    active palette so switching Dark <-> Light updates running T3 Code instances live
+    via its themes/ directory watcher without needing a server restart.
+    """
+    is_dark = palette.mode == "dark"
+    tint_scale = max(0.25, min(1.0, 0.35 + palette.surface_tint * 0.65))
+
+    if is_dark:
+        bg_L = max(0.225, min(0.265, rgb_to_oklch(hex_to_rgb(palette.background))[0] + 0.055))
+        min_c = 0.018 * tint_scale
+        canvas = _surface_tone(palette.background, palette.accent, bg_L, accent_blend=0.06 * tint_scale, min_chroma=min_c)
+        chrome = _surface_tone(palette.panel_bg, palette.accent, bg_L - 0.008, accent_blend=0.06 * tint_scale, min_chroma=min_c)
+        toolbar = _surface_tone(palette.header_bg, palette.accent, bg_L + 0.005, accent_blend=0.07 * tint_scale, min_chroma=min_c)
+        surface = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.040, accent_blend=0.08 * tint_scale, min_chroma=min_c)
+        surface_raised = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.058, accent_blend=0.09 * tint_scale, min_chroma=min_c)
+        surface_overlay = _surface_tone(palette.dialog_bg, palette.accent, bg_L + 0.030, accent_blend=0.07 * tint_scale, min_chroma=min_c)
+        control = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.082, accent_blend=0.11 * tint_scale, min_chroma=min_c)
+        control_hover = mix_oklab(control, palette.accent, 0.22)
+        muted_bg = _surface_tone(palette.lighter_background, palette.accent, bg_L + 0.105, accent_blend=0.09 * tint_scale, min_chroma=min_c)
+        border = _surface_tone(palette.border, palette.accent, bg_L + 0.095, accent_blend=0.10 * tint_scale, min_chroma=min_c)
+        input_bg = _surface_tone(palette.view_bg, palette.accent, bg_L + 0.042, accent_blend=0.08 * tint_scale, min_chroma=min_c)
+        code_bg = _surface_tone(palette.background, palette.accent, bg_L - 0.010, accent_blend=0.05 * tint_scale, min_chroma=min_c)
+        sidebar = _surface_tone(palette.sidebar_bg, palette.accent, bg_L - 0.028, accent_blend=0.07 * tint_scale, min_chroma=min_c)
+        sidebar_ctrl = _surface_tone(palette.sidebar_bg, palette.accent, bg_L + 0.024, accent_blend=0.12 * tint_scale, min_chroma=min_c)
+        sidebar_hover = mix_oklab(sidebar, palette.accent, 0.14)
+        sidebar_active = mix_oklab(sidebar, palette.accent, 0.22)
+        sidebar_selected = mix_oklab(sidebar, palette.accent, 0.28)
+        accent_surface = mix_oklab(surface_raised, palette.accent, 0.26)
+        message_surface = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.048, accent_blend=0.10 * tint_scale, min_chroma=min_c)
+        error_surface = mix_oklab(surface, palette.red, 0.22)
+        warning_surface = mix_oklab(surface, palette.orange, 0.22)
+        update_surface = mix_oklab(surface, palette.blue, 0.22)
+        term_scroll = _surface_tone(palette.border, palette.accent, bg_L + 0.075, accent_blend=0.06 * tint_scale)
+        term_scroll_hover = _surface_tone(palette.border, palette.accent, bg_L + 0.145, accent_blend=0.08 * tint_scale)
+        search_bg = mix_oklab(surface, palette.yellow, 0.42)
+        search_active_bg = palette.yellow
+    else:
+        canvas = palette.background
+        chrome = palette.panel_bg
+        toolbar = palette.header_bg
+        surface = palette.card_bg
+        surface_raised = palette.lighter_background
+        surface_overlay = palette.dialog_bg
+        control = mix_oklab(palette.panel_bg, palette.accent, 0.07)
+        control_hover = mix_oklab(palette.panel_bg, palette.accent, 0.15)
+        muted_bg = palette.dark_background
+        border = palette.border
+        input_bg = palette.view_bg
+        code_bg = palette.dark_background
+        sidebar = palette.sidebar_bg
+        sidebar_ctrl = palette.card_bg
+        sidebar_hover = mix_oklab(palette.sidebar_bg, palette.accent, 0.11)
+        sidebar_active = mix_oklab(palette.sidebar_bg, palette.accent, 0.18)
+        sidebar_selected = mix_oklab(palette.sidebar_bg, palette.accent, 0.24)
+        accent_surface = mix_oklab(palette.background, palette.accent, 0.18)
+        message_surface = palette.card_bg
+        error_surface = mix_oklab(palette.background, palette.red, 0.14)
+        warning_surface = mix_oklab(palette.background, palette.orange, 0.14)
+        update_surface = mix_oklab(palette.background, palette.blue, 0.14)
+        term_scroll = palette.border
+        term_scroll_hover = mix_oklab(palette.border, palette.foreground, 0.22)
+        search_bg = mix_oklab(palette.background, palette.yellow, 0.35)
+        search_active_bg = palette.yellow
+
+    colors: Dict[str, str] = {
+        "canvas": canvas,
+        "chrome": chrome,
+        "toolbar": toolbar,
+        "toolbarForeground": palette.foreground,
+        "toolbarBorder": border,
+        "toolbarControl": control,
+        "toolbarControlForeground": palette.foreground,
+        "toolbarControlHover": control_hover,
+        "surface": surface,
+        "surfaceRaised": surface_raised,
+        "surfaceOverlay": surface_overlay,
+        "text": palette.foreground,
+        "textMuted": palette.dark_foreground,
+        "border": border,
+        "input": input_bg,
+        "focus": palette.accent,
+        "accent": palette.accent,
+        "accentForeground": palette.on_accent,
+        "secondary": control,
+        "secondaryForeground": palette.foreground,
+        "muted": muted_bg,
+        "mutedForeground": palette.dark_foreground,
+        "placeholder": palette.muted,
+        "secondaryLabel": palette.dark_foreground,
+        "iconMuted": palette.muted,
+        "error": palette.red,
+        "errorForeground": palette.bright_red if is_dark else palette.red,
+        "errorSurface": error_surface,
+        "warning": palette.orange,
+        "warningForeground": palette.bright_yellow if is_dark else palette.orange,
+        "warningSurface": warning_surface,
+        "update": palette.blue,
+        "updateForeground": palette.bright_blue if is_dark else palette.blue,
+        "updateSurface": update_surface,
+        "accentSurface": accent_surface,
+        "accentSurfaceForeground": palette.foreground,
+        "messageSurface": message_surface,
+        "messageForeground": palette.foreground,
+        "messageAction": palette.accent,
+        "messageActionForeground": palette.on_accent,
+        "messageActionHover": palette.accent_hover,
+        "codeBackground": code_bg,
+        "codeForeground": palette.foreground,
+        "searchMatchBackground": search_bg,
+        "searchMatchForeground": pick_on_color(search_bg, min_ratio=4.5),
+        "searchMatchActiveBackground": search_active_bg,
+        "searchMatchActiveForeground": pick_on_color(search_active_bg, min_ratio=4.5),
+        "sidebar": sidebar,
+        "sidebarForeground": palette.foreground,
+        "sidebarMutedForeground": palette.dark_foreground,
+        "sidebarControlSurface": sidebar_ctrl,
+        "sidebarRowHover": sidebar_hover,
+        "sidebarRowActive": sidebar_active,
+        "sidebarRowSelected": sidebar_selected,
+        "sidebarBorder": border,
+        "terminalBackground": canvas,
+        "terminalForeground": palette.foreground,
+        "terminalCursor": palette.cursor,
+        "terminalSelection": mix_oklab(canvas, palette.accent, 0.28 if is_dark else 0.22),
+        "terminalScrollbar": term_scroll,
+        "terminalScrollbarHover": term_scroll_hover,
+    }
+
+    opposite_mode = "light" if is_dark else "dark"
+    return {
+        "version": 1,
+        "name": "Pigmint",
+        "appearance": palette.mode,
+        "canvas": canvas,
+        "accent": palette.accent,
+        "colors": colors,
+        "variants": {
+            opposite_mode: dict(colors),
+        },
+    }
 
 
 def _resolve_userdata_dir(paths: PigmintPaths) -> Path:
@@ -81,11 +243,16 @@ def apply_t3code(ctx: TargetContext) -> TargetResult:
         )
         return TargetResult(name="t3code", status="applied", message=target_msg)
 
-    rendered = render_named_template(
-        "t3code-theme.json.tpl",
-        ctx.palette,
-        user_templates_dir=ctx.paths.user_templates_dir,
-    )
+    user_override = ctx.paths.user_templates_dir / "t3code-theme.json.tpl"
+    if user_override.is_file():
+        rendered = render_named_template(
+            "t3code-theme.json.tpl",
+            ctx.palette,
+            user_templates_dir=ctx.paths.user_templates_dir,
+        )
+    else:
+        rendered = json.dumps(build_t3code_theme_dict(ctx.palette), indent=2) + "\n"
+
     rendered_path = ctx.paths.current_dir / "t3code-theme.json"
     files_written: List[str] = []
     atomic_write_text(rendered_path, rendered)

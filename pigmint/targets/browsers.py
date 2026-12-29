@@ -12,7 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from pigmint.oklab import hex_to_rgb, rgb_to_argb_signed32
+from pigmint.oklab import hex_to_rgb, mix_oklab, oklch_to_rgb, rgb_to_argb_signed32, rgb_to_hex, rgb_to_oklch
+from pigmint.palette import Palette
 from pigmint.state import PigmintPaths
 from pigmint.targets.base import (
     TargetContext,
@@ -169,7 +170,29 @@ def _get_managed_policy_dirs() -> List[Path]:
     return list(_MANAGED_POLICY_DIRS)
 
 
-def _write_managed_policies(ctx: TargetContext, policy_json: str) -> List[str]:
+def _chromium_policy_color(palette: Palette) -> str:
+    """Derive a calibrated BrowserThemeColor that matches Pigmint's browser chrome preview.
+
+    Chromium's BrowserThemeColor policy paints the entire frame and toolbar directly from
+    the supplied color (unlike an accent token). Passing raw palette.accent produces an
+    overly bright/saturated maroon or neon toolbar; blending the surface with a subtle
+    accent tint keeps Helium/Chromium aligned with Pigmint's dark and light previews.
+    """
+    if palette.mode == "dark":
+        blended = mix_oklab(palette.panel_bg, palette.accent, 0.14)
+        L, C, H = rgb_to_oklch(hex_to_rgb(blended))
+        L = max(0.16, min(0.24, L))
+        C = min(0.052, C)
+        return rgb_to_hex(oklch_to_rgb((L, C, H)))
+
+    blended = mix_oklab(palette.header_bg, palette.accent, 0.14)
+    L, C, H = rgb_to_oklch(hex_to_rgb(blended))
+    L = max(0.88, min(0.96, L))
+    C = min(0.045, C)
+    return rgb_to_hex(oklch_to_rgb((L, C, H)))
+
+
+def _write_managed_policies(ctx: TargetContext, policy_json: str, policy_color: Optional[str] = None) -> List[str]:
     """Write Chromium/Helium/Chrome/Brave/Edge policy JSON if dir is writable or helper has passwordless sudo."""
     updated: List[str] = []
     existing_dirs = [d for d in _get_managed_policy_dirs() if d.is_dir() and not d.is_symlink()]
@@ -186,7 +209,7 @@ def _write_managed_policies(ctx: TargetContext, policy_json: str) -> List[str]:
     if not existing_dirs or not all_writable:
         helper = Path("/usr/local/bin/pigmint-browser-policy")
         if helper.is_file() and shutil.which("sudo"):
-            color_hex = ctx.palette.accent.lstrip("#").lower()
+            color_hex = (policy_color or _chromium_policy_color(ctx.palette)).lstrip("#").lower()
             scheme = ctx.palette.mode
             check = subprocess.run(
                 ["sudo", "-n", "-l", str(helper), color_hex, scheme],
@@ -442,7 +465,7 @@ def _update_user_chromium_preferences(ctx: TargetContext) -> Tuple[List[str], Li
     updated: List[str] = []
     updated_labels: List[str] = []
     signed_argb = rgb_to_argb_signed32(hex_to_rgb(ctx.palette.accent))
-    color_variant = 1  # Tonal spot
+    color_variant = 2  # Neutral (subtle tinted dark/light chrome with accent highlights)
     color_scheme = 2 if ctx.palette.mode == "dark" else 1  # Dark vs Light
 
     for label, pref_path in _iter_chromium_pref_files(ctx.paths, skip_locked=True):
@@ -474,8 +497,9 @@ def apply_chromium(ctx: TargetContext) -> TargetResult:
         return TargetResult(name="chromium", status="applied", message="Would write Helium/Chromium policy & theme")
 
     written: List[str] = []
+    policy_color = _chromium_policy_color(ctx.palette)
     policy_obj = {
-        "BrowserThemeColor": ctx.palette.accent,
+        "BrowserThemeColor": policy_color,
         "BrowserColorScheme": ctx.palette.mode,
     }
     policy_json = json.dumps(policy_obj, indent=2) + "\n"
@@ -489,7 +513,7 @@ def apply_chromium(ctx: TargetContext) -> TargetResult:
     atomic_write_text(manifest_path, json.dumps(_build_chromium_manifest(ctx), indent=2) + "\n")
     written.append(str(manifest_path))
 
-    policy_written = _write_managed_policies(ctx, policy_json)
+    policy_written = _write_managed_policies(ctx, policy_json, policy_color=policy_color)
     written.extend(policy_written)
 
     refreshed: List[str] = []

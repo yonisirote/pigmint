@@ -284,7 +284,7 @@ def test_helium_multiprofile_and_ghostty_autowire_and_reset(
         prefs = json.loads((helium_root / prof_name / "Preferences").read_text(encoding="utf-8"))
         theme = prefs["browser"]["theme"]
         assert "user_color2" in theme
-        assert theme["color_variant2"] == 1
+        assert theme["color_variant2"] == 2
         assert theme["color_scheme2"] == 2  # dark mode
 
     # Ghostty assertions (idempotent across second apply)
@@ -1893,11 +1893,19 @@ def test_t3code_target_apply_not_detected_malformed_and_reset(
     rendered_file = isolated_paths.current_dir / "t3code-theme.json"
     assert rendered_file.is_file()
     rendered_data = json.loads(rendered_file.read_text(encoding="utf-8"))
+    from pigmint.oklab import rgb_to_oklch
+
     assert rendered_data["version"] == 1
     assert rendered_data["name"] == "Pigmint"
     assert rendered_data["appearance"] == "dark"
     assert rendered_data["accent"] == rep_missing.palette.accent
-    assert rendered_data["canvas"] == rep_missing.palette.background
+    # Dark mode T3 Code canvas is lifted above near-black terminal bg to match T3 Code's dark hierarchy
+    canvas_l = rgb_to_oklch(hex_to_rgb(rendered_data["canvas"]))[0]
+    bg_l = rgb_to_oklch(hex_to_rgb(rep_missing.palette.background))[0]
+    assert canvas_l >= 0.22
+    assert canvas_l > bg_l
+    assert rendered_data["colors"]["messageAction"] == rep_missing.palette.accent
+    assert rendered_data["variants"]["light"] == rendered_data["colors"]
     assert "sidebarRowSelected" in rendered_data["colors"]
     assert "terminalSelection" in rendered_data["colors"]
     assert not (isolated_paths.home / ".t3").exists()
@@ -1918,6 +1926,8 @@ def test_t3code_target_apply_not_detected_malformed_and_reset(
     assert theme_path.is_file()
     theme_json = json.loads(theme_path.read_text(encoding="utf-8"))
     assert theme_json["appearance"] == "light"
+    assert rgb_to_oklch(hex_to_rgb(theme_json["canvas"]))[0] >= 0.90
+    assert theme_json["variants"]["dark"] == theme_json["colors"]
     after_settings = json.loads(settings_path.read_text(encoding="utf-8"))
     assert after_settings["fontSize"] == 15
     assert after_settings["sidebarOpen"] is True
@@ -1964,3 +1974,55 @@ def test_t3code_target_apply_not_detected_malformed_and_reset(
     assert "malformed" in rep_bad.results[0].message.lower()
     assert settings_path.read_text(encoding="utf-8") == malformed
     assert theme_path.is_file()
+
+
+def test_chromium_policy_color_matches_dark_and_light_surface_brightness(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from pigmint.oklab import rgb_to_oklch
+
+    policy_dir = tmp_path / "managed_policies"
+    policy_dir.mkdir()
+    monkeypatch.setenv("PIGMINT_CHROMIUM_POLICY_DIRS", str(policy_dir))
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    # Dark mode with a vivid crimson/coral accent must NOT blast bright red into BrowserThemeColor
+    rep_dark = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        mode="dark",
+        accent_override="#f26b78",
+        only_targets=("chromium",),
+    )
+    assert rep_dark.ok
+    dark_policy = json.loads((policy_dir / "pigmint-color.json").read_text(encoding="utf-8"))
+    assert dark_policy["BrowserColorScheme"] == "dark"
+    dark_l, dark_c, _ = rgb_to_oklch(hex_to_rgb(dark_policy["BrowserThemeColor"]))
+    assert dark_policy["BrowserThemeColor"] != rep_dark.palette.accent
+    assert 0.16 <= dark_l <= 0.25
+    assert dark_c <= 0.06
+
+    # Light mode must emit a genuinely light softly-tinted BrowserThemeColor
+    rep_light = engine.apply(
+        sample_wallpapers["nordic_snow"],
+        mode="light",
+        accent_override="#008cbf",
+        only_targets=("chromium",),
+    )
+    assert rep_light.ok
+    light_policy = json.loads((policy_dir / "pigmint-color.json").read_text(encoding="utf-8"))
+    assert light_policy["BrowserColorScheme"] == "light"
+    light_l, light_c, _ = rgb_to_oklch(hex_to_rgb(light_policy["BrowserThemeColor"]))
+    assert light_policy["BrowserThemeColor"] != rep_light.palette.accent
+    assert light_l >= 0.87
+    assert light_c <= 0.05
