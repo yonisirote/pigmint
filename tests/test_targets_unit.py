@@ -658,6 +658,84 @@ def test_load_theme_rejects_path_traversal_and_roundtrips_tint_and_saturation(
     assert rep_loaded.palette.accent == "#ff44aa"
 
 
+def test_save_and_load_theme_preserves_all_params_and_restores_wallpaper(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    sunset = sample_wallpapers["sunset_cyber"].resolve()
+    nordic = sample_wallpapers["nordic_snow"].resolve()
+
+    for theme_name, accent_override in (
+        ("saved-no-override", None),
+        ("saved-with-override", "#ff5588"),
+    ):
+        rep_orig = engine.apply(
+            sunset,
+            hue_shift=25.0,
+            surface_tint=0.7,
+            saturation=1.2,
+            accent_override=accent_override,
+            only_targets=("wallpaper", "cinnamon_gtk"),
+        )
+        assert rep_orig.ok
+        assert fake_gsettings.get("org.cinnamon.desktop.background", "picture-uri") == sunset.as_uri()
+
+        # Simulate palette.json missing hue_shift/accent_override before save to verify state merge
+        current_pal_file = isolated_paths.current_dir / "palette.json"
+        current_pal_data = json.loads(current_pal_file.read_text(encoding="utf-8"))
+        current_pal_data.pop("accent_override", None)
+        current_pal_data.pop("hue_shift", None)
+        current_pal_file.write_text(json.dumps(current_pal_data, indent=2) + "\n", encoding="utf-8")
+
+        saved_dir = engine.save_theme(theme_name)
+        saved_meta = json.loads((saved_dir / "palette.json").read_text(encoding="utf-8"))
+        assert saved_meta["hue_shift"] == pytest.approx(25.0)
+        assert saved_meta["accent_override"] == accent_override
+        assert saved_meta["surface_tint"] == pytest.approx(0.7)
+        assert saved_meta["saturation"] == pytest.approx(1.2)
+        assert Path(saved_meta["wallpaper"]).resolve() == sunset
+
+        # Switch to a different wallpaper and parameters
+        rep_other = engine.apply(
+            nordic,
+            hue_shift=-40.0,
+            surface_tint=0.15,
+            saturation=0.8,
+            accent_override="#00aaff" if accent_override is None else None,
+            only_targets=("wallpaper", "cinnamon_gtk"),
+        )
+        assert rep_other.ok
+        assert fake_gsettings.get("org.cinnamon.desktop.background", "picture-uri") == nordic.as_uri()
+
+        # Loading the saved theme restores wallpaper and all palette parameters
+        rep_loaded = engine.load_theme(theme_name)
+        assert rep_loaded.ok
+        assert fake_gsettings.get("org.cinnamon.desktop.background", "picture-uri") == sunset.as_uri()
+        assert rep_loaded.palette.hue_shift == pytest.approx(25.0)
+        assert rep_loaded.palette.surface_tint == pytest.approx(0.7)
+        assert rep_loaded.palette.saturation == pytest.approx(1.2)
+        assert rep_loaded.palette.accent == rep_orig.palette.accent
+
+        loaded_state = load_state(isolated_paths)
+        assert loaded_state["hue_shift"] == pytest.approx(25.0)
+        assert loaded_state["surface_tint"] == pytest.approx(0.7)
+        assert loaded_state["saturation"] == pytest.approx(1.2)
+        assert loaded_state["accent_override"] == accent_override
+        assert Path(loaded_state["wallpaper"]).resolve() == sunset
+
+
 def test_gnome_terminal_stale_default_uuid_backup_and_restore(
     sample_wallpapers: dict[str, Path],
     isolated_paths: PigmintPaths,

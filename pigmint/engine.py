@@ -700,6 +700,21 @@ class PigmintEngine:
                 shutil.copytree(item, target, symlinks=True)
             elif item.is_file() or item.is_symlink():
                 shutil.copy2(item, target, follow_symlinks=False)
+        pal_dest = dest / "palette.json"
+        if pal_dest.is_file():
+            try:
+                pal_data = json.loads(pal_dest.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                pal_data = None
+            if isinstance(pal_data, dict):
+                state = load_state(self.paths)
+                changed = False
+                for key in ("accent_override", "hue_shift"):
+                    if key in state:
+                        pal_data[key] = state[key]
+                        changed = True
+                if changed:
+                    atomic_write_text(pal_dest, json.dumps(pal_data, indent=2) + "\n")
         return dest
 
     def load_theme(self, name: str) -> ApplyReport:
@@ -736,6 +751,10 @@ class PigmintEngine:
             accent_override = raw_override if isinstance(raw_override, str) and raw_override else None
         else:
             accent_override = pal.accent
+        raw_hue_shift = meta.get("hue_shift")
+        if raw_hue_shift is None:
+            raw_hue_shift = getattr(pal, "hue_shift", 0.0)
+        hue_shift = float(raw_hue_shift)
         return self.apply(
             wallpaper=str(wallpaper),
             mode=pal.mode,
@@ -743,6 +762,8 @@ class PigmintEngine:
             surface_tint=float(surface_tint),
             saturation=float(saturation),
             accent_override=accent_override,
+            hue_shift=hue_shift,
+            set_wallpaper=True,
         )
 
     def delete_theme(self, name: str) -> bool:
