@@ -118,8 +118,75 @@ def start_watcher_background(paths: PigmintPaths) -> bool:
     return is_watcher_running(paths) or proc.poll() is None
 
 
+def _is_verified_pigmint_pid(pid: int) -> bool:
+    """Return True if pid belongs to the current user and its /proc cmdline runs pigmint."""
+    if pid <= 0 or pid == os.getpid():
+        return False
+    proc_dir = Path("/proc") / str(pid)
+    if not Path("/proc").is_dir():
+        return True
+    try:
+        if proc_dir.stat().st_uid != os.getuid():
+            return False
+        cmdline = (proc_dir / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+    except OSError:
+        return False
+    return "pigmint" in cmdline.lower()
+
+
+def _find_lock_holder_pids(paths: PigmintPaths) -> list[int]:
+    """Find current-user pigmint PIDs holding an open fd to paths.watcher_lock_file.
+
+    Handles legacy watcher processes started before PID recording was added (empty lock file).
+    """
+    proc_root = Path("/proc")
+    if not proc_root.is_dir() or not paths.watcher_lock_file.exists():
+        return []
+    try:
+        lock_target = str(paths.watcher_lock_file.resolve())
+    except OSError:
+        lock_target = str(paths.watcher_lock_file)
+
+    my_uid = os.getuid()
+    my_pid = os.getpid()
+    holders: list[int] = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return []
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == my_pid:
+            continue
+        try:
+            if entry.stat().st_uid != my_uid:
+                continue
+            cmdline = (entry / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "pigmint" not in cmdline.lower():
+            continue
+        fd_dir = entry / "fd"
+        try:
+            fds = list(fd_dir.iterdir())
+        except OSError:
+            continue
+        for fd_entry in fds:
+            try:
+                target = os.readlink(fd_entry)
+            except OSError:
+                continue
+            if target == lock_target or target == f"{lock_target} (deleted)":
+                holders.append(pid)
+                break
+    return holders
+
+
 def stop_watcher(paths: PigmintPaths) -> bool:
-    """Stop a running Pigmint watcher (via systemd if active, then verified PID SIGTERM)."""
+    """Stop a running Pigmint watcher (systemd, recorded PID, and /proc fd-holder fallback)."""
     if not is_watcher_running(paths):
         return False
 
@@ -146,38 +213,48 @@ def stop_watcher(paths: PigmintPaths) -> bool:
         except (OSError, subprocess.SubprocessError):
             pass
 
+    target_pids: list[int] = []
     if is_watcher_running(paths) and paths.watcher_lock_file.is_file():
-        pid: Optional[int] = None
         try:
             raw_pid = paths.watcher_lock_file.read_text(encoding="utf-8").strip()
             if raw_pid:
                 parsed = int(raw_pid)
-                if parsed > 0 and parsed != os.getpid():
-                    pid = parsed
+                if _is_verified_pigmint_pid(parsed):
+                    target_pids.append(parsed)
         except (OSError, ValueError):
-            pid = None
+            pass
 
-        if pid is not None:
-            should_kill = True
-            proc_root = Path("/proc")
-            if proc_root.is_dir():
-                cmdline_path = proc_root / str(pid) / "cmdline"
-                try:
-                    cmdline = cmdline_path.read_bytes().decode("utf-8", errors="ignore")
-                    should_kill = "pigmint" in cmdline
-                except OSError:
-                    should_kill = False
-            if should_kill:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except (ProcessLookupError, PermissionError, OSError):
-                    pass
+        for holder_pid in _find_lock_holder_pids(paths):
+            if holder_pid not in target_pids:
+                target_pids.append(holder_pid)
 
-    deadline = time.monotonic() + 2.0
+        for pid in target_pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+    deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:
         if not is_watcher_running(paths):
             return True
         time.sleep(0.05)
+
+    # Last resort: SIGKILL verified lock-holding pigmint watcher(s) that ignored SIGTERM
+    if is_watcher_running(paths):
+        kill_pids = list(dict.fromkeys([*target_pids, *_find_lock_holder_pids(paths)]))
+        for pid in kill_pids:
+            if _is_verified_pigmint_pid(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+        kill_deadline = time.monotonic() + 0.5
+        while time.monotonic() < kill_deadline:
+            if not is_watcher_running(paths):
+                return True
+            time.sleep(0.05)
+
     return not is_watcher_running(paths)
 
 

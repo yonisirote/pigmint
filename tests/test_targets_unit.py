@@ -2173,6 +2173,33 @@ def test_watcher_uses_stdbuf_writes_pid_and_toggles_autostart(
             watcher_proc.kill()
             watcher_proc.wait(timeout=3)
 
+    # 3b. stop_watcher() ALSO stops a legacy watcher holding an empty 0-byte watcher.lock
+    legacy_script = (
+        "# pigmint legacy watcher mock\n"
+        "import fcntl, sys, time\n"
+        "f = open(sys.argv[1], 'w')\n"
+        "fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "time.sleep(10)\n"
+    )
+    legacy_proc = subprocess.Popen(
+        [sys.executable, "-c", legacy_script, str(isolated_paths.watcher_lock_file)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not is_watcher_running(isolated_paths):
+            time.sleep(0.05)
+        assert is_watcher_running(isolated_paths)
+        assert isolated_paths.watcher_lock_file.read_text(encoding="utf-8") == ""
+        assert stop_watcher(isolated_paths) is True
+        legacy_proc.wait(timeout=3)
+        assert not is_watcher_running(isolated_paths)
+    finally:
+        if legacy_proc.poll() is None:
+            legacy_proc.kill()
+            legacy_proc.wait(timeout=3)
+
     # 4. set_watcher_autostart() inserts and toggles X-GNOME-Autostart-enabled cleanly
     autostart_dir = isolated_paths.config_dir.parent / "autostart"
     autostart_dir.mkdir(parents=True, exist_ok=True)

@@ -80,8 +80,17 @@ PYSCRIPT
 safe_replace "$ROOT_DIR/data/pigmint.desktop" "$HOME/.local/share/applications/pigmint.desktop" \
     '^Exec=pigmint-gui$' "Exec=${PIGMINT_GUI_BIN}"
 
-safe_replace "$ROOT_DIR/data/pigmint-watcher.desktop" "$HOME/.config/autostart/pigmint-watcher.desktop" \
+AUTOSTART_FILE="$HOME/.config/autostart/pigmint-watcher.desktop"
+AUTOSTART_WAS_DISABLED=0
+if [[ -f "$AUTOSTART_FILE" ]] && grep -q '^X-GNOME-Autostart-enabled=false' "$AUTOSTART_FILE"; then
+    AUTOSTART_WAS_DISABLED=1
+fi
+safe_replace "$ROOT_DIR/data/pigmint-watcher.desktop" "$AUTOSTART_FILE" \
     '^Exec=pigmint watch$' "Exec=${PIGMINT_BIN} watch"
+if [[ "$AUTOSTART_WAS_DISABLED" -eq 1 ]]; then
+    safe_replace "$AUTOSTART_FILE" "$AUTOSTART_FILE" \
+        '^X-GNOME-Autostart-enabled=true$' "X-GNOME-Autostart-enabled=false"
+fi
 
 safe_replace "$ROOT_DIR/data/pigmint-watcher.service" "$HOME/.config/systemd/user/pigmint-watcher.service" \
     '^ExecStart=.*$' "ExecStart=${PIGMINT_BIN} watch"
