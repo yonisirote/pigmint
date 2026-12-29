@@ -519,6 +519,17 @@ def test_gtk3_override_css_keeps_mint_y_switch_checkbox_radio_assets(
             assert "background-image: none" not in body
 
 
+def test_gtk3_override_css_keeps_nemo_desktop_transparent(
+    sample_wallpapers: dict[str, Path],
+) -> None:
+    pal = extract_palette(sample_wallpapers["sunset_cyber"], accent_override="#3d7bff")
+    css = _gtk3_override_css(pal)
+    assert "window, .background {" not in css
+    assert ":not(.nemo-desktop-window)" in css
+    assert ".nemo-desktop-window" in css
+    assert "background-color: transparent;" in css
+
+
 def test_refresh_running_chromium_policies_only_when_lock_alive(
     isolated_paths: PigmintPaths,
     monkeypatch,

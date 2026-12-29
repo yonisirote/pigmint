@@ -32,7 +32,7 @@ _CSS_COLOR_RE = re.compile(
 _GENERATED_THEME_RE = re.compile(r"^Pigmint-\d+$")
 
 _MINT_GREEN_BASE_L = 0.655
-_THEME_CACHE_VERSION = "v1"
+_THEME_CACHE_VERSION = "v2"
 _MAX_CACHED_THEMES = 8
 _EXCLUDED_CACHE_FILES = frozenset({"index.theme"})
 
@@ -423,7 +423,8 @@ def _gtk3_override_css(palette: Palette) -> str:
 @define-color wm_highlight {palette.lighter_background};
 @define-color wm_icon_close_bg {palette.on_accent};
 
-window, .background {{
+window.background:not(.nemo-desktop-window):not(.popup),
+dialog.background {{
     background-color: {palette.window_bg};
     color: {palette.foreground};
 }}
@@ -432,17 +433,27 @@ headerbar, .titlebar {{
     color: {palette.foreground};
     border-color: {palette.border};
 }}
-.nemo-window .sidebar,
+.nemo-window:not(.nemo-desktop-window) .sidebar,
 placessidebar,
 .sidebar {{
     background-color: {palette.sidebar_bg};
     color: {palette.foreground};
 }}
-.nemo-window .view,
-.nemo-window iconview,
+.nemo-window:not(.nemo-desktop-window) .view,
+.nemo-window:not(.nemo-desktop-window) iconview,
 treeview.view {{
     background-color: {palette.view_bg};
     color: {palette.foreground};
+}}
+/* Keep nemo-desktop transparent so Cinnamon's desktop wallpaper is never covered */
+window.nemo-desktop-window,
+.nemo-desktop-window,
+.nemo-desktop-window.background,
+.nemo-desktop-window .view,
+.nemo-desktop-window .nemo-desktop,
+.nemo-desktop.nemo-canvas-item {{
+    background-color: transparent;
+    background-image: none;
 }}
 selection, *:selected, row:selected, .view:selected, iconview:selected {{
     background-color: {palette.accent};
