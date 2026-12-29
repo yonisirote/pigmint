@@ -59,11 +59,11 @@ _TARGET_LABELS: Dict[str, str] = {
     "cinnamon_gtk": "Cinnamon & GTK",
     "icons": "Folder Icons",
     "xed": "Xed Editor",
-    "terminals": "Ghostty & Terminals",
+    "terminals": "Ghostty / Terms",
     "firefox": "Firefox",
-    "chromium": "Helium & Chromium",
+    "chromium": "Helium / Chrome",
     "vscode": "VS Code",
-    "apps": "btop / Qt / Custom",
+    "apps": "btop / Qt / Zed",
 }
 
 
@@ -236,7 +236,7 @@ def _build_swatch_css(palette: Palette) -> str:
         color: {palette.foreground};
         border: 1px solid {palette.border};
         border-radius: 12px;
-        padding: 6px 10px;
+        padding: 5px 10px;
     }}
     .pigmint-title {{
         color: {palette.foreground};
@@ -251,7 +251,7 @@ def _build_swatch_css(palette: Palette) -> str:
         background-color: {palette.card_bg};
         border: 1px solid {palette.border};
         border-radius: 10px;
-        padding: 6px 8px;
+        padding: 5px 8px;
     }}
     .pigmint-section-title {{
         color: {palette.foreground};
@@ -339,8 +339,8 @@ def _build_swatch_css(palette: Palette) -> str:
         color: {palette.on_accent};
     }}
     .pigmint-preview-tab {{
-        padding: 2px 2px;
-        font-size: 0.78em;
+        padding: 2px 7px;
+        font-size: 0.82em;
         min-height: 0;
     }}
     .pigmint-swatch-pill {{
@@ -348,7 +348,7 @@ def _build_swatch_css(palette: Palette) -> str:
         background-color: {palette.panel_bg};
         border: 1px solid {palette.border};
         border-radius: 8px;
-        padding: 4px;
+        padding: 3px 4px;
         min-height: 0;
         box-shadow: none;
         text-shadow: none;
@@ -360,21 +360,21 @@ def _build_swatch_css(palette: Palette) -> str:
     }}
     .pigmint-swatch-label {{
         color: {palette.muted};
-        font-size: 0.82em;
+        font-size: 0.8em;
     }}
     .pigmint-swatch-hex {{
         color: {palette.foreground};
         font-family: monospace;
-        font-size: 0.82em;
+        font-size: 0.8em;
     }}
     .pigmint-badge {{
         background-color: {palette.panel_bg};
         color: {palette.foreground};
         border: 1px solid {palette.border};
         border-radius: 12px;
-        padding: 2px 8px;
+        padding: 1px 7px;
         font-weight: bold;
-        font-size: 0.9em;
+        font-size: 0.82em;
     }}
     .pigmint-badge-mode {{
         background-color: {palette.accent};
@@ -396,7 +396,7 @@ def _build_swatch_css(palette: Palette) -> str:
         background-color: {palette.panel_bg};
     }}
     .pigmint-thumb-tile {{
-        padding: 4px;
+        padding: 3px;
     }}
     .pigmint-thumb-tile:hover {{
         border-color: {palette.border};
@@ -408,13 +408,13 @@ def _build_swatch_css(palette: Palette) -> str:
     }}
     .pigmint-thumb-label {{
         color: {palette.muted};
-        font-size: 0.82em;
+        font-size: 0.8em;
     }}
     .pigmint-status-bar {{
         background-color: {palette.header_bg};
         border: 1px solid {palette.border};
         border-radius: 10px;
-        padding: 4px 8px;
+        padding: 4px 10px;
     }}
     .pigmint-status-label {{
         color: {palette.foreground};
@@ -469,15 +469,15 @@ class PigmintWindow:
                     self.current_wallpaper = discovered[0]
 
         self.window = Gtk.Window(title="Pigmint — Linux Mint Wallpaper Theme Studio")
-        self.window.set_default_size(980, 660)
-        self.window.set_size_request(900, 640)
-        self.window.set_border_width(12)
+        self.window.set_default_size(1080, 700)
+        self.window.set_size_request(960, 640)
+        self.window.set_border_width(8)
         self.window.get_style_context().add_class("pigmint-window")
         self.window.connect("destroy", self._on_destroy)
         self.window.connect("key-press-event", self._on_key_press)
         self._apply_window_icon()
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         outer.set_vexpand(True)
         self.window.add(outer)
 
@@ -552,39 +552,30 @@ class PigmintWindow:
         themes_bar.pack_start(self.import_theme_btn, False, False, 0)
         header.pack_end(themes_bar, False, False, 0)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         content.set_vexpand(True)
         outer.pack_start(content, True, True, 0)
 
         # ------------------------------------------------------------------
-        # Fixed-width left column: wallpaper picker, preview, gallery
+        # LEFT STAGE (hero live preview, compact filmstrip, extracted palette)
         # ------------------------------------------------------------------
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        left.set_size_request(368, -1)
-        left.set_hexpand(False)
-        content.pack_start(left, False, False, 0)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        left.set_hexpand(True)
+        left.set_vexpand(True)
+        content.pack_start(left, True, True, 0)
 
-        picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.choose_btn = Gtk.Button(label="Choose Wallpaper…")
-        self.choose_btn.get_style_context().add_class("pigmint-secondary-btn")
-        self.choose_btn.set_tooltip_text("Choose a wallpaper image (Ctrl+O)")
-        self.choose_btn.connect("clicked", self._on_choose_wallpaper)
-        picker_row.pack_start(self.choose_btn, True, True, 0)
-
-        self.shuffle_btn = Gtk.Button(label="Shuffle")
-        self.shuffle_btn.get_style_context().add_class("pigmint-secondary-btn")
-        self.shuffle_btn.set_tooltip_text("Pick a random wallpaper (Ctrl+R)")
-        self.shuffle_btn.connect("clicked", self._on_shuffle_wallpaper)
-        picker_row.pack_start(self.shuffle_btn, False, False, 0)
-        left.pack_start(picker_row, False, False, 0)
-
-        preview_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        # 1. Hero Live Preview Card (expands to fill all remaining space)
+        preview_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         preview_card.get_style_context().add_class("pigmint-card")
+        preview_card.set_hexpand(True)
+        preview_card.set_vexpand(True)
+
+        preview_topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        preview_topbar.set_hexpand(True)
 
         preview_tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         preview_tabs.set_homogeneous(True)
-        preview_tabs.set_hexpand(True)
-        preview_tabs.set_size_request(348, 24)
+        preview_tabs.set_valign(Gtk.Align.CENTER)
         preview_tabs.get_style_context().add_class("linked")
         first_preview_rb: Optional[Gtk.RadioButton] = None
         for mode_key, mode_label in _PREVIEW_MODES:
@@ -594,197 +585,116 @@ class PigmintWindow:
             rb.set_mode(False)
             rb.get_style_context().add_class("pigmint-seg-btn")
             rb.get_style_context().add_class("pigmint-preview-tab")
-            rb.set_hexpand(True)
             rb.set_size_request(-1, 22)
             if mode_key == self._preview_mode:
                 rb.set_active(True)
             rb.connect("toggled", self._on_preview_mode_toggled, mode_key)
             self._preview_mode_buttons[mode_key] = rb
             preview_tabs.pack_start(rb, True, True, 0)
-        preview_card.pack_start(preview_tabs, False, False, 0)
-
-        self.preview_area = Gtk.DrawingArea()
-        self.preview_area.set_size_request(348, 186)
-        self.preview_area.set_hexpand(False)
-        self.preview_area.set_vexpand(False)
-        self.preview_area.set_halign(Gtk.Align.CENTER)
-        self.preview_area.connect("draw", self._on_draw_preview)
-        preview_card.pack_start(self.preview_area, False, False, 0)
-        left.pack_start(preview_card, False, False, 0)
+        preview_topbar.pack_start(preview_tabs, False, False, 0)
 
         self.path_label = Gtk.Label(label="No wallpaper selected")
         self.path_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.path_label.set_max_width_chars(24)
+        self.path_label.set_max_width_chars(28)
         self.path_label.set_single_line_mode(True)
-        self.path_label.set_xalign(0.0)
+        self.path_label.set_xalign(1.0)
+        self.path_label.set_hexpand(True)
+        self.path_label.set_valign(Gtk.Align.CENTER)
         self.path_label.get_style_context().add_class("pigmint-subtitle")
-        left.pack_start(self.path_label, False, False, 0)
+        preview_topbar.pack_start(self.path_label, True, True, 0)
 
-        gallery_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        picker_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        picker_btns.set_valign(Gtk.Align.CENTER)
+        self.choose_btn = Gtk.Button(label="Choose…")
+        self.choose_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.choose_btn.set_valign(Gtk.Align.CENTER)
+        self.choose_btn.set_tooltip_text("Choose a wallpaper image (Ctrl+O)")
+        self.choose_btn.connect("clicked", self._on_choose_wallpaper)
+        picker_btns.pack_start(self.choose_btn, False, False, 0)
+
+        self.shuffle_btn = Gtk.Button(label="Shuffle")
+        self.shuffle_btn.get_style_context().add_class("pigmint-compact-btn")
+        self.shuffle_btn.set_valign(Gtk.Align.CENTER)
+        self.shuffle_btn.set_tooltip_text("Pick a random wallpaper (Ctrl+R)")
+        self.shuffle_btn.connect("clicked", self._on_shuffle_wallpaper)
+        picker_btns.pack_start(self.shuffle_btn, False, False, 0)
+        preview_topbar.pack_end(picker_btns, False, False, 0)
+        preview_card.pack_start(preview_topbar, False, False, 0)
+
+        self.preview_area = Gtk.DrawingArea()
+        self.preview_area.set_size_request(560, 268)
+        self.preview_area.set_hexpand(True)
+        self.preview_area.set_vexpand(True)
+        self.preview_area.connect("draw", self._on_draw_preview)
+        preview_card.pack_start(self.preview_area, True, True, 0)
+        left.pack_start(preview_card, True, True, 0)
+
+        # 2. Compact Horizontal Wallpapers Filmstrip Card (zero vertical void)
+        gallery_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         gallery_card.get_style_context().add_class("pigmint-card")
-        gallery_card.set_vexpand(True)
-        gallery_title = Gtk.Label(label="Wallpapers")
-        gallery_title.set_xalign(0.0)
-        gallery_title.get_style_context().add_class("pigmint-section-title")
-        gallery_card.pack_start(gallery_title, False, False, 0)
+        gallery_card.set_hexpand(True)
+        gallery_card.set_vexpand(False)
 
         scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         scroll.set_shadow_type(Gtk.ShadowType.NONE)
-        scroll.set_vexpand(True)
-        self.gallery_flow = Gtk.FlowBox()
-        self.gallery_flow.set_homogeneous(True)
-        self.gallery_flow.set_min_children_per_line(3)
-        self.gallery_flow.set_max_children_per_line(3)
-        self.gallery_flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.gallery_flow.set_column_spacing(6)
-        self.gallery_flow.set_row_spacing(6)
-        self.gallery_flow.set_valign(Gtk.Align.START)
-        self.gallery_flow.set_hexpand(True)
-        scroll.add(self.gallery_flow)
-        gallery_card.pack_start(scroll, True, True, 0)
-        left.pack_start(gallery_card, True, True, 0)
-
-        # ------------------------------------------------------------------
-        # Fixed-layout right column: controls, live palette, targets, actions
-        # ------------------------------------------------------------------
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        right.set_hexpand(True)
-        content.pack_start(right, True, True, 0)
-
-        # Controls card
-        controls_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        controls_card.get_style_context().add_class("pigmint-card")
-        right.pack_start(controls_card, False, False, 0)
-
-        grid = Gtk.Grid(column_spacing=10, row_spacing=4)
-        grid.set_hexpand(True)
-        controls_card.pack_start(grid, False, False, 0)
-
-        def _form_label(text: str) -> "Gtk.Label":
-            lbl = Gtk.Label(label=text)
-            lbl.set_xalign(0.0)
-            lbl.set_size_request(126, -1)
-            lbl.set_valign(Gtk.Align.CENTER)
-            return lbl
-
-        # Appearance mode: linked segmented toggle buttons
-        grid.attach(_form_label("Appearance Mode:"), 0, 0, 1, 1)
-        mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        mode_box.set_homogeneous(True)
-        mode_box.set_hexpand(True)
-        mode_box.get_style_context().add_class("linked")
-        self.rb_auto = Gtk.RadioButton.new_with_label_from_widget(None, "Auto")
-        self.rb_dark = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Dark")
-        self.rb_light = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Light")
-        for val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
-            rb.set_mode(False)
-            rb.get_style_context().add_class("pigmint-seg-btn")
-            rb.set_hexpand(True)
-            if self.config.mode == val:
-                rb.set_active(True)
-        for _val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
-            rb.connect("toggled", self._on_param_changed)
-            mode_box.pack_start(rb, True, True, 0)
-        grid.attach(mode_box, 1, 0, 1, 1)
-
-        # Extraction mode
-        grid.attach(_form_label("Extraction Mode:"), 0, 1, 1, 1)
-        self.extract_combo = Gtk.ComboBoxText()
-        for idx, em in enumerate(EXTRACT_MODES):
-            self.extract_combo.append_text(em)
-            if em == self.config.extract_mode:
-                self.extract_combo.set_active(idx)
-        self.extract_combo.set_hexpand(True)
-        self.extract_combo.connect("changed", self._on_param_changed)
-        grid.attach(self.extract_combo, 1, 1, 1, 1)
-
-        # Surface tint
-        grid.attach(_form_label("Surface Tint:"), 0, 2, 1, 1)
-        self.tint_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05)
-        self.tint_scale.set_draw_value(False)
-        self.tint_scale.set_value(self.config.surface_tint)
-        self.tint_scale.set_hexpand(True)
-        self.tint_scale.set_size_request(-1, 22)
-        self.tint_readout = Gtk.Label(label=f"{int(round(self.config.surface_tint * 100))}%")
-        self.tint_readout.set_width_chars(5)
-        self.tint_readout.set_xalign(1.0)
-        self.tint_readout.set_valign(Gtk.Align.CENTER)
-        self.tint_scale.connect("value-changed", self._on_tint_changed)
-        tint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        tint_row.pack_start(self.tint_scale, True, True, 0)
-        tint_row.pack_start(self.tint_readout, False, False, 0)
-        grid.attach(tint_row, 1, 2, 1, 1)
-
-        # Saturation
-        grid.attach(_form_label("Saturation:"), 0, 3, 1, 1)
-        self.sat_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.2, 1.8, 0.05)
-        self.sat_scale.set_draw_value(False)
-        self.sat_scale.set_value(self.config.saturation)
-        self.sat_scale.set_hexpand(True)
-        self.sat_scale.set_size_request(-1, 22)
-        self.sat_readout = Gtk.Label(label=f"{self.config.saturation:.2f}×")
-        self.sat_readout.set_width_chars(5)
-        self.sat_readout.set_xalign(1.0)
-        self.sat_readout.set_valign(Gtk.Align.CENTER)
-        self.sat_scale.connect("value-changed", self._on_sat_changed)
-        sat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        sat_row.pack_start(self.sat_scale, True, True, 0)
-        sat_row.pack_start(self.sat_readout, False, False, 0)
-        grid.attach(sat_row, 1, 3, 1, 1)
-
-        # Hue Shift
-        grid.attach(_form_label("Hue Shift:"), 0, 4, 1, 1)
-        init_hue = _clamp_hue_shift(getattr(self.config, "hue_shift", 0.0))
-        self.hue_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -60.0, 60.0, 5.0)
-        self.hue_scale.set_draw_value(False)
-        self.hue_scale.set_value(init_hue)
-        self.hue_scale.set_hexpand(True)
-        self.hue_scale.set_size_request(-1, 22)
-        self.hue_readout = Gtk.Label(label=_format_hue_shift(init_hue))
-        self.hue_readout.set_width_chars(5)
-        self.hue_readout.set_xalign(1.0)
-        self.hue_readout.set_valign(Gtk.Align.CENTER)
-        self.hue_scale.connect("value-changed", self._on_hue_changed)
-        hue_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        hue_row.pack_start(self.hue_scale, True, True, 0)
-        hue_row.pack_start(self.hue_readout, False, False, 0)
-        grid.attach(hue_row, 1, 4, 1, 1)
-
-        # Accent override
-        grid.attach(_form_label("Accent Override:"), 0, 5, 1, 1)
-        acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.override_check = Gtk.CheckButton(label="Custom")
-        self.accent_btn = Gtk.ColorButton()
-        self.accent_btn.set_valign(Gtk.Align.CENTER)
+        scroll.set_hexpand(True)
+        scroll.set_vexpand(False)
         try:
-            self.accent_btn.set_rgba(Gdk.RGBA(0.22, 0.74, 0.97, 1.0))
+            scroll.set_propagate_natural_height(True)
         except Exception:
             pass
-        raw_override = state.get("accent_override")
-        if isinstance(raw_override, str) and raw_override.strip():
-            if self._set_accent_button_hex(raw_override.strip()):
-                self.override_check.set_active(True)
-        elif isinstance(state.get("accent"), str) and str(state.get("accent")).strip():
-            self._set_accent_button_hex(str(state.get("accent")).strip())
-        self.override_check.connect("toggled", self._on_override_toggled)
-        self.accent_btn.connect("color-set", self._on_accent_color_set)
-        self.accent_btn.set_sensitive(self.override_check.get_active())
-        acc_box.pack_start(self.override_check, False, False, 0)
-        acc_box.pack_start(self.accent_btn, False, False, 0)
-        grid.attach(acc_box, 1, 5, 1, 1)
+        self.gallery_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.gallery_box.set_valign(Gtk.Align.CENTER)
+        self.gallery_box.set_hexpand(False)
+        scroll.add(self.gallery_box)
+        gallery_card.pack_start(scroll, False, False, 0)
+        left.pack_start(gallery_card, False, False, 0)
 
-        # Extracted palette & WCAG contrast card (swatches created once, updated in place)
-        palette_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        # 3. Compact Extracted Palette Card (header + badges inline, 2x6 swatches)
+        palette_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         palette_card.get_style_context().add_class("pigmint-card")
-        right.pack_start(palette_card, False, False, 0)
+        palette_card.set_hexpand(True)
+        palette_card.set_vexpand(False)
 
-        palette_title = Gtk.Label(label="Extracted Palette & WCAG Contrast")
+        palette_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        palette_title = Gtk.Label(label="Extracted Palette")
         palette_title.set_xalign(0.0)
+        palette_title.set_valign(Gtk.Align.CENTER)
         palette_title.get_style_context().add_class("pigmint-section-title")
-        palette_card.pack_start(palette_title, False, False, 0)
+        palette_header.pack_start(palette_title, False, False, 0)
 
-        self.swatch_grid = Gtk.Grid(column_spacing=6, row_spacing=6)
+        contrast_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        contrast_row.set_valign(Gtk.Align.CENTER)
+        self.mode_badge = Gtk.Label(label="—")
+        self.mode_badge.get_style_context().add_class("pigmint-badge")
+        self.mode_badge.get_style_context().add_class("pigmint-badge-mode")
+        self.mode_badge.set_width_chars(5)
+        self.mode_badge.set_size_request(-1, 20)
+        self.mode_badge.set_xalign(0.5)
+        self.mode_badge.set_valign(Gtk.Align.CENTER)
+
+        self.body_badge = Gtk.Label(label="Body —")
+        self.body_badge.get_style_context().add_class("pigmint-badge")
+        self.body_badge.set_width_chars(16)
+        self.body_badge.set_size_request(-1, 20)
+        self.body_badge.set_xalign(0.5)
+        self.body_badge.set_valign(Gtk.Align.CENTER)
+
+        self.accent_badge = Gtk.Label(label="Accent —")
+        self.accent_badge.get_style_context().add_class("pigmint-badge")
+        self.accent_badge.set_width_chars(16)
+        self.accent_badge.set_size_request(-1, 20)
+        self.accent_badge.set_xalign(0.5)
+        self.accent_badge.set_valign(Gtk.Align.CENTER)
+
+        contrast_row.pack_start(self.mode_badge, False, False, 0)
+        contrast_row.pack_start(self.body_badge, False, False, 0)
+        contrast_row.pack_start(self.accent_badge, False, False, 0)
+        palette_header.pack_end(contrast_row, False, False, 0)
+        palette_card.pack_start(palette_header, False, False, 0)
+
+        self.swatch_grid = Gtk.Grid(column_spacing=5, row_spacing=4)
         self.swatch_grid.set_column_homogeneous(True)
         self.swatch_grid.set_row_homogeneous(True)
         self.swatch_grid.set_hexpand(True)
@@ -799,7 +709,7 @@ class PigmintWindow:
             btn.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
             inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
             da = Gtk.DrawingArea()
-            da.set_size_request(-1, 20)
+            da.set_size_request(-1, 15)
             da.set_hexpand(True)
             da.set_valign(Gtk.Align.CENTER)
             swatch_state: Dict[str, Any] = {
@@ -836,56 +746,167 @@ class PigmintWindow:
             btn.connect("button-press-event", self._on_swatch_button_press, i)
             self.swatch_grid.attach(btn, i % 6, i // 6, 1, 1)
         palette_card.pack_start(self.swatch_grid, False, False, 0)
+        left.pack_start(palette_card, False, False, 0)
 
-        contrast_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.mode_badge = Gtk.Label(label="—")
-        self.mode_badge.get_style_context().add_class("pigmint-badge")
-        self.mode_badge.get_style_context().add_class("pigmint-badge-mode")
-        self.mode_badge.set_width_chars(6)
-        self.mode_badge.set_size_request(-1, 24)
-        self.mode_badge.set_xalign(0.5)
-        self.mode_badge.set_valign(Gtk.Align.CENTER)
+        # ------------------------------------------------------------------
+        # RIGHT SIDEBAR (fixed 340px: tuning card, system targets card)
+        # ------------------------------------------------------------------
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        right.set_size_request(340, -1)
+        right.set_hexpand(False)
+        right.set_vexpand(True)
+        content.pack_start(right, False, False, 0)
 
-        self.body_badge = Gtk.Label(label="Body —")
-        self.body_badge.get_style_context().add_class("pigmint-badge")
-        self.body_badge.set_width_chars(17)
-        self.body_badge.set_size_request(-1, 24)
-        self.body_badge.set_xalign(0.5)
-        self.body_badge.set_valign(Gtk.Align.CENTER)
+        # 1. Tuning card
+        controls_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        controls_card.get_style_context().add_class("pigmint-card")
+        controls_card.set_vexpand(False)
+        right.pack_start(controls_card, False, False, 0)
 
-        self.accent_badge = Gtk.Label(label="Accent —")
-        self.accent_badge.get_style_context().add_class("pigmint-badge")
-        self.accent_badge.set_width_chars(17)
-        self.accent_badge.set_size_request(-1, 24)
-        self.accent_badge.set_xalign(0.5)
-        self.accent_badge.set_valign(Gtk.Align.CENTER)
+        tuning_title = Gtk.Label(label="Palette Tuning")
+        tuning_title.set_xalign(0.0)
+        tuning_title.get_style_context().add_class("pigmint-section-title")
+        controls_card.pack_start(tuning_title, False, False, 0)
 
-        contrast_row.pack_start(self.mode_badge, False, False, 0)
-        contrast_row.pack_start(self.body_badge, False, False, 0)
-        contrast_row.pack_start(self.accent_badge, False, False, 0)
-        palette_card.pack_start(contrast_row, False, False, 0)
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+        grid.set_hexpand(True)
+        controls_card.pack_start(grid, False, False, 0)
 
-        # Targets card: 3x3 homogeneous grid of native Mint-Y checkboxes
-        targets_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        def _form_label(text: str) -> "Gtk.Label":
+            lbl = Gtk.Label(label=text)
+            lbl.set_xalign(0.0)
+            lbl.set_size_request(76, -1)
+            lbl.set_valign(Gtk.Align.CENTER)
+            return lbl
+
+        # Appearance mode: linked segmented toggle buttons
+        grid.attach(_form_label("Mode:"), 0, 0, 1, 1)
+        mode_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        mode_box.set_homogeneous(True)
+        mode_box.set_hexpand(True)
+        mode_box.get_style_context().add_class("linked")
+        self.rb_auto = Gtk.RadioButton.new_with_label_from_widget(None, "Auto")
+        self.rb_dark = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Dark")
+        self.rb_light = Gtk.RadioButton.new_with_label_from_widget(self.rb_auto, "Light")
+        for val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
+            rb.set_mode(False)
+            rb.get_style_context().add_class("pigmint-seg-btn")
+            rb.set_hexpand(True)
+            if self.config.mode == val:
+                rb.set_active(True)
+        for _val, rb in (("auto", self.rb_auto), ("dark", self.rb_dark), ("light", self.rb_light)):
+            rb.connect("toggled", self._on_param_changed)
+            mode_box.pack_start(rb, True, True, 0)
+        grid.attach(mode_box, 1, 0, 1, 1)
+
+        # Extraction mode
+        grid.attach(_form_label("Extract:"), 0, 1, 1, 1)
+        self.extract_combo = Gtk.ComboBoxText()
+        for idx, em in enumerate(EXTRACT_MODES):
+            self.extract_combo.append_text(em)
+            if em == self.config.extract_mode:
+                self.extract_combo.set_active(idx)
+        self.extract_combo.set_hexpand(True)
+        self.extract_combo.connect("changed", self._on_param_changed)
+        grid.attach(self.extract_combo, 1, 1, 1, 1)
+
+        # Surface tint
+        grid.attach(_form_label("Tint:"), 0, 2, 1, 1)
+        self.tint_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05)
+        self.tint_scale.set_draw_value(False)
+        self.tint_scale.set_value(self.config.surface_tint)
+        self.tint_scale.set_hexpand(True)
+        self.tint_scale.set_size_request(-1, 22)
+        self.tint_readout = Gtk.Label(label=f"{int(round(self.config.surface_tint * 100))}%")
+        self.tint_readout.set_width_chars(5)
+        self.tint_readout.set_xalign(1.0)
+        self.tint_readout.set_valign(Gtk.Align.CENTER)
+        self.tint_scale.connect("value-changed", self._on_tint_changed)
+        tint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tint_row.pack_start(self.tint_scale, True, True, 0)
+        tint_row.pack_start(self.tint_readout, False, False, 0)
+        grid.attach(tint_row, 1, 2, 1, 1)
+
+        # Saturation
+        grid.attach(_form_label("Sat:"), 0, 3, 1, 1)
+        self.sat_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.2, 1.8, 0.05)
+        self.sat_scale.set_draw_value(False)
+        self.sat_scale.set_value(self.config.saturation)
+        self.sat_scale.set_hexpand(True)
+        self.sat_scale.set_size_request(-1, 22)
+        self.sat_readout = Gtk.Label(label=f"{self.config.saturation:.2f}×")
+        self.sat_readout.set_width_chars(5)
+        self.sat_readout.set_xalign(1.0)
+        self.sat_readout.set_valign(Gtk.Align.CENTER)
+        self.sat_scale.connect("value-changed", self._on_sat_changed)
+        sat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sat_row.pack_start(self.sat_scale, True, True, 0)
+        sat_row.pack_start(self.sat_readout, False, False, 0)
+        grid.attach(sat_row, 1, 3, 1, 1)
+
+        # Hue Shift
+        grid.attach(_form_label("Hue:"), 0, 4, 1, 1)
+        init_hue = _clamp_hue_shift(getattr(self.config, "hue_shift", 0.0))
+        self.hue_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -60.0, 60.0, 5.0)
+        self.hue_scale.set_draw_value(False)
+        self.hue_scale.set_value(init_hue)
+        self.hue_scale.set_hexpand(True)
+        self.hue_scale.set_size_request(-1, 22)
+        self.hue_readout = Gtk.Label(label=_format_hue_shift(init_hue))
+        self.hue_readout.set_width_chars(5)
+        self.hue_readout.set_xalign(1.0)
+        self.hue_readout.set_valign(Gtk.Align.CENTER)
+        self.hue_scale.connect("value-changed", self._on_hue_changed)
+        hue_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        hue_row.pack_start(self.hue_scale, True, True, 0)
+        hue_row.pack_start(self.hue_readout, False, False, 0)
+        grid.attach(hue_row, 1, 4, 1, 1)
+
+        # Accent override
+        grid.attach(_form_label("Accent:"), 0, 5, 1, 1)
+        acc_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.override_check = Gtk.CheckButton(label="Custom")
+        self.accent_btn = Gtk.ColorButton()
+        self.accent_btn.set_valign(Gtk.Align.CENTER)
+        try:
+            self.accent_btn.set_rgba(Gdk.RGBA(0.22, 0.74, 0.97, 1.0))
+        except Exception:
+            pass
+        raw_override = state.get("accent_override")
+        if isinstance(raw_override, str) and raw_override.strip():
+            if self._set_accent_button_hex(raw_override.strip()):
+                self.override_check.set_active(True)
+        elif isinstance(state.get("accent"), str) and str(state.get("accent")).strip():
+            self._set_accent_button_hex(str(state.get("accent")).strip())
+        self.override_check.connect("toggled", self._on_override_toggled)
+        self.accent_btn.connect("color-set", self._on_accent_color_set)
+        self.accent_btn.set_sensitive(self.override_check.get_active())
+        acc_box.pack_start(self.override_check, False, False, 0)
+        acc_box.pack_start(self.accent_btn, False, False, 0)
+        grid.attach(acc_box, 1, 5, 1, 1)
+
+        # 2. System Targets card (vexpand=True balances right sidebar with left stage)
+        targets_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         targets_card.get_style_context().add_class("pigmint-card")
-        right.pack_start(targets_card, False, False, 0)
+        targets_card.set_vexpand(True)
+        right.pack_start(targets_card, True, True, 0)
 
-        targets_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        targets_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         targets_title = Gtk.Label(label="System Targets")
         targets_title.set_xalign(0.0)
         targets_title.set_valign(Gtk.Align.CENTER)
         targets_title.get_style_context().add_class("pigmint-section-title")
         targets_header.pack_start(targets_title, False, False, 0)
 
-        icon_base_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        icon_base_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         icon_base_box.set_valign(Gtk.Align.CENTER)
-        icon_base_lbl = Gtk.Label(label="Icon Base:")
+        icon_base_lbl = Gtk.Label(label="Icons:")
         icon_base_lbl.get_style_context().add_class("pigmint-subtitle")
         icon_base_lbl.set_valign(Gtk.Align.CENTER)
         icon_base_box.pack_start(icon_base_lbl, False, False, 0)
 
         self.icon_base_combo = Gtk.ComboBoxText()
-        self.icon_base_combo.set_size_request(120, -1)
+        self.icon_base_combo.set_size_request(108, -1)
         self.icon_base_combo.set_valign(Gtk.Align.CENTER)
         self.icon_base_combo.set_tooltip_text(
             "Select which Linux Mint icon family Pigmint recolors"
@@ -900,10 +921,11 @@ class PigmintWindow:
         targets_header.pack_end(icon_base_box, False, False, 0)
         targets_card.pack_start(targets_header, False, False, 0)
 
-        targets_grid = Gtk.Grid(column_spacing=8, row_spacing=2)
+        targets_grid = Gtk.Grid(column_spacing=6, row_spacing=6)
         targets_grid.set_column_homogeneous(True)
         targets_grid.set_row_homogeneous(True)
         targets_grid.set_hexpand(True)
+        targets_grid.set_valign(Gtk.Align.START)
         self.target_checks: Dict[str, Gtk.CheckButton] = {}
         for i, key in enumerate(DEFAULT_TARGETS.keys()):
             cb = Gtk.CheckButton(label=_TARGET_LABELS.get(key, key))
@@ -911,15 +933,26 @@ class PigmintWindow:
             if key == "icons":
                 cb.connect("toggled", self._on_icons_target_toggled)
             self.target_checks[key] = cb
-            targets_grid.attach(cb, i % 3, i // 3, 1, 1)
+            targets_grid.attach(cb, i % 2, i // 2, 1, 1)
         targets_card.pack_start(targets_grid, False, False, 0)
         self._update_icon_base_sensitivity()
 
-        # Bottom bar: fixed height, watch switch + status + actions
+        tip_label = Gtk.Label(
+            label="Tip: Left-click a swatch to copy hex • Right-click to set accent"
+        )
+        tip_label.set_xalign(0.0)
+        tip_label.set_line_wrap(True)
+        tip_label.set_max_width_chars(38)
+        tip_label.get_style_context().add_class("pigmint-subtitle")
+        targets_card.pack_end(tip_label, False, False, 0)
+
+        # ------------------------------------------------------------------
+        # Full-width Bottom Action & Status Bar
+        # ------------------------------------------------------------------
         bottom_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         bottom_bar.get_style_context().add_class("pigmint-status-bar")
-        bottom_bar.set_size_request(-1, 44)
-        right.pack_end(bottom_bar, False, False, 0)
+        bottom_bar.set_size_request(-1, 38)
+        outer.pack_end(bottom_bar, False, False, 0)
 
         watch_lbl = Gtk.Label(label="Auto-Watch Wallpaper")
         watch_lbl.set_valign(Gtk.Align.CENTER)
@@ -1043,7 +1076,7 @@ class PigmintWindow:
                 self.override_check,
                 self.accent_btn,
                 self.icon_base_combo,
-                self.gallery_flow,
+                self.gallery_box,
             ]
             controls.extend(self.target_checks.values())
             for ctrl in controls:
@@ -1190,7 +1223,7 @@ class PigmintWindow:
     def _populate_gallery(self) -> None:
         self._gallery_tiles.clear()
         self._active_tile = None
-        wallpapers = _discover_wallpapers(self.paths.home)[:12]
+        wallpapers = _discover_wallpapers(self.paths.home)
         if self.current_wallpaper is not None and self.current_wallpaper.is_file():
             if not any(_paths_equal(wp, self.current_wallpaper) for wp in wallpapers):
                 wallpapers.insert(0, self.current_wallpaper)
@@ -1209,8 +1242,8 @@ class PigmintWindow:
         tile = Gtk.EventBox()
         tile.get_style_context().add_class("pigmint-thumb")
         tile.get_style_context().add_class("pigmint-thumb-tile")
-        tile.set_halign(Gtk.Align.CENTER)
-        tile.set_valign(Gtk.Align.START)
+        tile.set_halign(Gtk.Align.START)
+        tile.set_valign(Gtk.Align.CENTER)
         tile.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         tile.connect("button-press-event", self._on_gallery_tile_clicked, wp)
 
@@ -1220,24 +1253,24 @@ class PigmintWindow:
         tile._pigmint_path = wp  # type: ignore[attr-defined]
 
         da = Gtk.DrawingArea()
-        da.set_size_request(96, 60)
+        da.set_size_request(102, 62)
         da.set_halign(Gtk.Align.CENTER)
-        da.set_valign(Gtk.Align.START)
+        da.set_valign(Gtk.Align.CENTER)
         da._pigmint_pixbuf = None  # type: ignore[attr-defined]
         da.connect("draw", self._draw_gallery_thumb)
         tile._pigmint_drawing_area = da  # type: ignore[attr-defined]
         inner.pack_start(da, False, False, 0)
 
         lbl = Gtk.Label(label=wp.name)
-        lbl.set_width_chars(12)
-        lbl.set_max_width_chars(12)
+        lbl.set_width_chars(13)
+        lbl.set_max_width_chars(13)
         lbl.set_ellipsize(Pango.EllipsizeMode.END)
         lbl.set_xalign(0.5)
         lbl.get_style_context().add_class("pigmint-thumb-label")
         inner.pack_start(lbl, False, False, 0)
 
         tile.add(inner)
-        self.gallery_flow.add(tile)
+        self.gallery_box.pack_start(tile, False, False, 0)
         tile.show_all()
         self._gallery_tiles.append((wp, tile))
         return True
@@ -1245,7 +1278,7 @@ class PigmintWindow:
     def _load_gallery_thumbnails(self, wallpapers: List[Path]) -> None:
         for wp in wallpapers:
             try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), 192, 120, True)
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), 204, 124, True)
             except Exception:
                 pb = None
             if pb is None:
@@ -1386,35 +1419,38 @@ class PigmintWindow:
         sym_hex: Optional[str] = None,
     ) -> None:
         cr.save()  # type: ignore[attr-defined]
+        body_r = min(max(3.5, h * 0.14), h * 0.18)
+        tab_r = min(max(2.5, h * 0.11), h * 0.14)
+        shadow_dy = max(1.0, h * 0.04)
         # Subtle grounding shadow
-        _rounded_rect_path(cr, x + 0.5, y + h * 0.20 + 1.0, w, h * 0.80, min(3.5, h * 0.14))  # type: ignore[arg-type]
+        _rounded_rect_path(cr, x + 0.5, y + h * 0.20 + shadow_dy, w, h * 0.80, body_r)  # type: ignore[arg-type]
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.18)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         # Back tab (Mint-Y rounded top-left tab)
         tab_w = w * 0.44
         tab_h = h * 0.34
-        _rounded_rect_path(cr, x, y, tab_w, tab_h, min(2.5, h * 0.12))  # type: ignore[arg-type]
+        _rounded_rect_path(cr, x, y, tab_w, tab_h, tab_r)  # type: ignore[arg-type]
         self._set_hex_source(cr, tab_hex)
         cr.fill()  # type: ignore[attr-defined]
         # Back plate bridging tab and body
-        _rounded_rect_path(cr, x, y + h * 0.10, w, h * 0.38, min(2.5, h * 0.12))  # type: ignore[arg-type]
+        _rounded_rect_path(cr, x, y + h * 0.10, w, h * 0.38, tab_r)  # type: ignore[arg-type]
         self._set_hex_source(cr, tab_hex)
         cr.fill()  # type: ignore[attr-defined]
 
         # Main folder body
         body_y = y + h * 0.20
         body_h = h * 0.80
-        body_r = min(3.5, h * 0.15)
         _rounded_rect_path(cr, x, body_y, w, body_h, body_r)  # type: ignore[arg-type]
         self._set_hex_source(cr, body_hex)
         cr.fill()  # type: ignore[attr-defined]
 
         # Crisp top edge highlight
+        hl_w = max(0.8, h * 0.03)
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.22)  # type: ignore[attr-defined]
-        cr.set_line_width(0.8)  # type: ignore[attr-defined]
-        cr.move_to(x + body_r, body_y + 0.6)  # type: ignore[attr-defined]
-        cr.line_to(x + w - body_r, body_y + 0.6)  # type: ignore[attr-defined]
+        cr.set_line_width(hl_w)  # type: ignore[attr-defined]
+        cr.move_to(x + body_r, body_y + hl_w * 0.75)  # type: ignore[attr-defined]
+        cr.line_to(x + w - body_r, body_y + hl_w * 0.75)  # type: ignore[attr-defined]
         cr.stroke()  # type: ignore[attr-defined]
 
         # Optional centered symbol emblem
@@ -1462,6 +1498,7 @@ class PigmintWindow:
         cr.restore()  # type: ignore[attr-defined]
 
     def _draw_preview_all(self, cr: object, width: float, height: float) -> None:
+        # Full-bleed native-resolution wallpaper cover first
         self._draw_wallpaper_cover(cr, width, height)
 
         bg = self._preview_color("background", "#1e1e2e")
@@ -1487,6 +1524,22 @@ class PigmintWindow:
         magenta = self._preview_color("magenta", "#d946ef")
         red = self._preview_color("red", "#ef4444")
         cursor = self._preview_color("cursor", accent)
+
+        # Uniform scale keeps circles perfectly circular & typography distortion-free
+        base_w = 348.0
+        base_h = 186.0
+        base_panel_h = 18.0
+        base_stage_h = base_h - base_panel_h
+        s_panel = max(0.95, min(width / base_w, height / base_h))
+        panel_h = max(20.0, min(38.0, base_panel_h * s_panel))
+        stage_h = max(1.0, height - panel_h)
+        s = max(0.5, min(width / base_w, stage_h / base_stage_h))
+        ox = (width - base_w * s) / 2.0
+        oy = (stage_h - base_stage_h * s) / 2.0
+
+        cr.save()  # type: ignore[attr-defined]
+        cr.translate(ox, oy)  # type: ignore[attr-defined]
+        cr.scale(s, s)  # type: ignore[attr-defined]
 
         # 1. Nemo Files mini-window (top-left)
         nx, ny, nw, nh = 10.0, 10.0, 156.0, 96.0
@@ -1610,7 +1663,7 @@ class PigmintWindow:
         cr.stroke()  # type: ignore[attr-defined]
 
         # 3. Ghostty Terminal mini-window (bottom-center overlapping)
-        tx, ty, tw, th = 78.0, 78.0, 192.0, 84.0
+        tx, ty, tw, th = 78.0, 74.0, 192.0, 84.0
         cr.save()  # type: ignore[attr-defined]
         _rounded_rect_path(cr, tx, ty + 2.5, tw, th, 6.0)  # type: ignore[arg-type]
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.48)  # type: ignore[attr-defined]
@@ -1656,38 +1709,43 @@ class PigmintWindow:
         self._set_hex_source(cr, _mix_hex(border, accent, 0.25), 0.92)
         cr.set_line_width(0.9)  # type: ignore[attr-defined]
         cr.stroke()  # type: ignore[attr-defined]
+        cr.restore()  # type: ignore[attr-defined]
 
-        # 4. Cinnamon bottom panel
-        ph = 18.0
-        py = height - ph
+        # 4. Cinnamon bottom panel (full-bleed width, crisp uniform height)
+        ps = panel_h / base_panel_h
+        py = height - panel_h
         self._set_hex_source(cr, panel_bg, 0.94)
-        cr.rectangle(0.0, py, width, ph)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, py, width, panel_h)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, border, 0.9)
-        cr.rectangle(0.0, py, width, 1.0)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, py, width, max(1.0, ps * 0.8))  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         # Mint start dot
         self._set_hex_source(cr, accent)
-        cr.arc(11.0, py + ph / 2.0, 4.8, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(12.0 * ps, py + panel_h / 2.0, 4.8 * ps, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, on_accent)
-        cr.arc(11.0, py + ph / 2.0, 1.8, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(12.0 * ps, py + panel_h / 2.0, 1.8 * ps, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         # 2 window pills
-        _rounded_rect_path(cr, 24.0, py + 3.0, 48.0, ph - 6.0, 3.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, 25.0 * ps, py + 3.0 * ps, 52.0 * ps, panel_h - 6.0 * ps, 3.0 * ps)  # type: ignore[arg-type]
         self._set_hex_source(cr, _mix_hex(panel_bg, card_bg, 0.8), 0.95)
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, accent)
-        cr.rectangle(26.0, py + ph - 2.4, 44.0, 2.0)  # type: ignore[attr-defined]
+        cr.rectangle(27.0 * ps, py + panel_h - 2.4 * ps, 48.0 * ps, 2.0 * ps)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 32.0, py + 11.8, "ghostty", 6.5, fg, bold=True)
+        self._draw_cairo_text(cr, 33.0 * ps, py + 11.8 * ps, "ghostty", 6.6 * ps, fg, bold=True)
 
-        _rounded_rect_path(cr, 76.0, py + 3.0, 40.0, ph - 6.0, 3.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, 81.0 * ps, py + 3.0 * ps, 44.0 * ps, panel_h - 6.0 * ps, 3.0 * ps)  # type: ignore[arg-type]
         self._set_hex_source(cr, card_bg, 0.55)
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 84.0, py + 11.8, "Home", 6.5, muted)
+        self._draw_cairo_text(cr, 89.0 * ps, py + 11.8 * ps, "Home", 6.6 * ps, muted)
         # Right clock
-        self._draw_cairo_text(cr, width - 31.0, py + 12.0, "12:45", 7.8, fg, bold=True)
+        clock_text = "12:45"
+        cr.select_font_face("sans-serif", 0, 1)  # type: ignore[attr-defined]
+        cr.set_font_size(7.8 * ps)  # type: ignore[attr-defined]
+        cext = cr.text_extents(clock_text)  # type: ignore[attr-defined]
+        self._draw_cairo_text(cr, width - cext.width - 10.0 * ps, py + 12.0 * ps, clock_text, 7.8 * ps, fg, bold=True)
 
     def _draw_preview_files(self, cr: object, width: float, height: float) -> None:
         fg = self._preview_color("foreground", "#cdd6f4")
@@ -1704,13 +1762,15 @@ class PigmintWindow:
         folder_tab = self._preview_color("folder_tab", _mix_hex(accent, "#000000", 0.18))
         folder_sym = self._preview_color("folder_symbol", on_accent)
 
-        # Canvas
+        s = max(0.85, min(width / 348.0, height / 186.0))
+
+        # Full-bleed canvas
         self._set_hex_source(cr, view_bg)
         cr.rectangle(0.0, 0.0, width, height)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         # Headerbar
-        hh = 26.0
+        hh = 26.0 * s
         self._set_hex_source(cr, header_bg)
         cr.rectangle(0.0, 0.0, width, hh)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
@@ -1720,83 +1780,91 @@ class PigmintWindow:
 
         # Nav pills
         for bi, glyph in enumerate(("‹", "›")):
-            bx = 10.0 + bi * 21.0
-            _rounded_rect_path(cr, bx, 5.0, 18.0, 16.0, 4.0)  # type: ignore[arg-type]
+            bx = (10.0 + bi * 21.0) * s
+            _rounded_rect_path(cr, bx, 5.0 * s, 18.0 * s, 16.0 * s, 4.0 * s)  # type: ignore[arg-type]
             self._set_hex_source(cr, panel_bg)
             cr.fill()  # type: ignore[attr-defined]
-            _rounded_rect_path(cr, bx + 0.4, 5.4, 17.2, 15.2, 3.6)  # type: ignore[arg-type]
+            _rounded_rect_path(cr, bx + 0.5, 5.0 * s + 0.5, 18.0 * s - 1.0, 16.0 * s - 1.0, 3.6 * s)  # type: ignore[arg-type]
             self._set_hex_source(cr, border, 0.8)
-            cr.set_line_width(0.8)  # type: ignore[attr-defined]
+            cr.set_line_width(max(0.8, 0.7 * s))  # type: ignore[attr-defined]
             cr.stroke()  # type: ignore[attr-defined]
-            self._draw_cairo_text(cr, bx + 6.5, 16.3, glyph, 10.5, fg if bi == 0 else muted, bold=True)
+            self._draw_cairo_text(cr, bx + 6.2 * s, 16.5 * s, glyph, 10.5 * s, fg if bi == 0 else muted, bold=True)
 
         # Breadcrumb pill
-        _rounded_rect_path(cr, 58.0, 5.0, 46.0, 16.0, 4.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, 58.0 * s, 5.0 * s, 48.0 * s, 16.0 * s, 4.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, accent)
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 68.5, 15.8, "Home", 8.2, on_accent, bold=True)
-        self._draw_cairo_text(cr, 111.0, 15.8, "›  Pictures", 8.0, muted)
+        self._draw_cairo_text(cr, 68.5 * s, 15.9 * s, "Home", 8.2 * s, on_accent, bold=True)
+        self._draw_cairo_text(cr, 113.0 * s, 15.9 * s, "›  Pictures", 8.0 * s, muted)
 
-        # Window close pill
+        # Window control dots
         self._set_hex_source(cr, muted, 0.5)
-        cr.arc(width - 37.0, 13.0, 3.6, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(width - 37.0 * s, 13.0 * s, 3.6 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        cr.arc(width - 25.0, 13.0, 3.6, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(width - 25.0 * s, 13.0 * s, 3.6 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, accent)
-        cr.arc(width - 13.0, 13.0, 4.2, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(width - 13.0 * s, 13.0 * s, 4.2 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         # Left sidebar
-        sw = 86.0
-        sh = 18.0
+        sw = min(width * 0.27, max(88.0 * s, width * 0.22))
+        sh = 18.0 * s
+        body_h = max(1.0, height - hh - sh)
         self._set_hex_source(cr, sidebar_bg)
-        cr.rectangle(0.0, hh, sw, height - hh - sh)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, hh, sw, body_h)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, border)
-        cr.rectangle(sw - 1.0, hh, 1.0, height - hh - sh)  # type: ignore[attr-defined]
+        cr.rectangle(sw - 1.0, hh, 1.0, body_h)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         sidebar_items = ("Home", "Desktop", "Documents", "Downloads", "Pictures", "Videos")
+        row_step = min(26.0 * s, max(19.0 * s, (body_h - 14.0 * s) / float(len(sidebar_items))))
         for idx, item in enumerate(sidebar_items):
-            iy = hh + 8.0 + idx * 21.0
+            iy = hh + 8.0 * s + idx * row_step
             if idx == 0:
-                _rounded_rect_path(cr, 7.0, iy, sw - 15.0, 17.0, 4.0)  # type: ignore[arg-type]
+                _rounded_rect_path(cr, 7.0 * s, iy, sw - 15.0 * s, 17.0 * s, 4.0 * s)  # type: ignore[arg-type]
                 self._set_hex_source(cr, accent)
                 cr.fill()  # type: ignore[attr-defined]
-                self._draw_cairo_text(cr, 16.0, iy + 11.6, item, 8.2, on_accent, bold=True)
+                self._draw_cairo_text(cr, 16.0 * s, iy + 11.6 * s, item, 8.2 * s, on_accent, bold=True, max_width=sw - 26.0 * s)
             else:
                 self._set_hex_source(cr, folder_body if idx == 4 else muted, 0.72)
-                cr.arc(14.5, iy + 8.5, 2.2, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+                cr.arc(14.5 * s, iy + 8.5 * s, 2.2 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
                 cr.fill()  # type: ignore[attr-defined]
-                self._draw_cairo_text(cr, 22.0, iy + 11.6, item, 8.0, fg if idx == 4 else dark_fg)
+                self._draw_cairo_text(cr, 22.0 * s, iy + 11.6 * s, item, 8.0 * s, fg if idx == 4 else dark_fg, max_width=sw - 28.0 * s)
 
-        # 2x3 folder grid
+        # 2x3 folder grid spread evenly across main view pane
         folders = ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos")
-        cell_w = (width - sw - 20.0) / 3.0
+        pane_w = max(1.0, width - sw - 20.0 * s)
+        cell_w = pane_w / 3.0
+        row_h = body_h / 2.0
+        fw = 34.0 * s
+        fh = 27.0 * s
         for idx, fname in enumerate(folders):
             col_i = idx % 3
             row_i = idx // 3
-            cx = sw + 10.0 + col_i * cell_w + cell_w / 2.0
-            fy = hh + 19.0 + row_i * 64.0
+            cx = sw + 10.0 * s + col_i * cell_w + cell_w / 2.0
+            fy = hh + row_i * row_h + (row_h - (fh + 16.0 * s)) / 2.0
             if fname == "Pictures":
-                _rounded_rect_path(cr, cx - 34.0, fy - 7.0, 68.0, 52.0, 6.0)  # type: ignore[arg-type]
+                hl_w = min(cell_w - 8.0 * s, 74.0 * s)
+                hl_h = fh + 26.0 * s
+                _rounded_rect_path(cr, cx - hl_w / 2.0, fy - 7.0 * s, hl_w, hl_h, 6.0 * s)  # type: ignore[arg-type]
                 self._set_hex_source(cr, accent, 0.22)
                 cr.fill()  # type: ignore[attr-defined]
-                _rounded_rect_path(cr, cx - 33.5, fy - 6.5, 67.0, 51.0, 5.5)  # type: ignore[arg-type]
+                _rounded_rect_path(cr, cx - hl_w / 2.0 + 0.5, fy - 7.0 * s + 0.5, hl_w - 1.0, hl_h - 1.0, 5.5 * s)  # type: ignore[arg-type]
                 self._set_hex_source(cr, accent, 0.88)
-                cr.set_line_width(1.0)  # type: ignore[attr-defined]
+                cr.set_line_width(max(1.0, 0.9 * s))  # type: ignore[attr-defined]
                 cr.stroke()  # type: ignore[attr-defined]
-            self._draw_mini_folder(cr, cx - 16.0, fy, 32.0, 26.0, folder_body, folder_tab, folder_sym)
+            self._draw_mini_folder(cr, cx - fw / 2.0, fy, fw, fh, folder_body, folder_tab, folder_sym)
             cr.select_font_face("sans-serif", 0, 1 if fname == "Pictures" else 0)  # type: ignore[attr-defined]
-            cr.set_font_size(7.8)  # type: ignore[attr-defined]
+            cr.set_font_size(8.0 * s)  # type: ignore[attr-defined]
             ext = cr.text_extents(fname)  # type: ignore[attr-defined]
             self._draw_cairo_text(
                 cr,
                 cx - ext.width / 2.0,
-                fy + 38.0,
+                fy + fh + 12.5 * s,
                 fname,
-                7.8,
+                8.0 * s,
                 accent if fname == "Pictures" else fg,
                 bold=(fname == "Pictures"),
             )
@@ -1809,18 +1877,18 @@ class PigmintWindow:
         self._set_hex_source(cr, border)
         cr.rectangle(0.0, sy, width, 1.0)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 10.0, sy + 12.2, "6 items  •  207 GB free", 7.6, muted)
+        self._draw_cairo_text(cr, 10.0 * s, sy + 12.2 * s, "6 items  •  207 GB free", 7.6 * s, muted)
         # Mini zoom slider
-        track_x = width - 64.0
-        track_y = sy + 8.5
-        _rounded_rect_path(cr, track_x, track_y, 50.0, 2.5, 1.2)  # type: ignore[arg-type]
+        track_x = width - 64.0 * s
+        track_y = sy + sh / 2.0 - 1.2 * s
+        _rounded_rect_path(cr, track_x, track_y, 50.0 * s, 2.5 * s, 1.2 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, border)
         cr.fill()  # type: ignore[attr-defined]
-        _rounded_rect_path(cr, track_x, track_y, 30.0, 2.5, 1.2)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, track_x, track_y, 30.0 * s, 2.5 * s, 1.2 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, accent)
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, accent)
-        cr.arc(track_x + 30.0, track_y + 1.2, 3.6, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(track_x + 30.0 * s, track_y + 1.25 * s, 3.6 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
     def _draw_preview_terminal(self, cr: object, width: float, height: float) -> None:
@@ -1841,13 +1909,16 @@ class PigmintWindow:
         mode_name = self.palette.mode if self.palette is not None else "dark"
         contrast_val = self.palette.fg_bg_contrast if self.palette is not None else 0.0
 
-        # Background
+        s = max(0.85, min(width / 348.0, height / 186.0))
+        pad_x = 14.0 * s
+
+        # Full-bleed background
         self._set_hex_source(cr, bg)
         cr.rectangle(0.0, 0.0, width, height)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         # Titlebar
-        hh = 24.0
+        hh = 24.0 * s
         self._set_hex_source(cr, header_bg)
         cr.rectangle(0.0, 0.0, width, hh)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
@@ -1860,58 +1931,66 @@ class PigmintWindow:
             green,
         )):
             self._set_hex_source(cr, dcol, 0.88)
-            cr.arc(13.0 + di * 11.0, 12.0, 3.1, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+            cr.arc((13.0 + di * 11.0) * s, hh / 2.0, 3.1 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
             cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, width / 2.0 - 54.0, 15.3, "ghostty — ~/pigmint", 8.2, fg, mono=True)
+        title_str = "ghostty — ~/pigmint"
+        cr.select_font_face("monospace", 0, 0)  # type: ignore[attr-defined]
+        cr.set_font_size(8.2 * s)  # type: ignore[attr-defined]
+        text_ext = cr.text_extents(title_str)  # type: ignore[attr-defined]
+        self._draw_cairo_text(cr, (width - text_ext.width) / 2.0, hh * 0.65, title_str, 8.2 * s, fg, mono=True)
 
         # Prompt line 1
-        x = 12.0
-        y = 43.0
-        x += self._draw_cairo_text(cr, x, y, "yoni@mint ", 8.1, green, bold=True, mono=True)
-        x += self._draw_cairo_text(cr, x, y, "~/pigmint ", 8.1, blue, mono=True)
-        x += self._draw_cairo_text(cr, x, y, "main ", 8.1, magenta, mono=True)
-        self._draw_cairo_text(cr, x, y, "❯ pigmint status", 8.1, fg, mono=True, max_width=width - x - 8.0)
+        x = pad_x
+        y = hh + 19.0 * s
+        x += self._draw_cairo_text(cr, x, y, "yoni@mint ", 8.1 * s, green, bold=True, mono=True)
+        x += self._draw_cairo_text(cr, x, y, "~/pigmint ", 8.1 * s, blue, mono=True)
+        x += self._draw_cairo_text(cr, x, y, "main ", 8.1 * s, magenta, mono=True)
+        self._draw_cairo_text(cr, x, y, "❯ pigmint status", 8.1 * s, fg, mono=True, max_width=width - x - pad_x)
 
         # Status lines 2-4
-        self._draw_cairo_text(cr, 12.0, 60.0, "Theme   ", 8.0, cyan, bold=True, mono=True)
-        self._draw_cairo_text(cr, 64.0, 60.0, "Pigmint Studio", 8.0, fg, mono=True)
-        self._draw_cairo_text(cr, 12.0, 75.0, "Accent  ", 8.0, accent, bold=True, mono=True)
-        self._draw_cairo_text(cr, 64.0, 75.0, accent, 8.0, accent, bold=True, mono=True)
-        self._draw_cairo_text(cr, 124.0, 75.0, f"Mode: {mode_name}", 8.0, yellow, mono=True)
-        self._draw_cairo_text(cr, 12.0, 90.0, "Status  ", 8.0, cyan, bold=True, mono=True)
-        self._draw_cairo_text(cr, 64.0, 90.0, "OK  •  9 targets ready", 8.0, green, bold=True, mono=True)
+        col2 = pad_x + 54.0 * s
+        self._draw_cairo_text(cr, pad_x, hh + 36.0 * s, "Theme   ", 8.0 * s, cyan, bold=True, mono=True)
+        self._draw_cairo_text(cr, col2, hh + 36.0 * s, "Pigmint Studio", 8.0 * s, fg, mono=True)
+        self._draw_cairo_text(cr, pad_x, hh + 51.0 * s, "Accent  ", 8.0 * s, accent, bold=True, mono=True)
+        self._draw_cairo_text(cr, col2, hh + 51.0 * s, accent, 8.0 * s, accent, bold=True, mono=True)
+        self._draw_cairo_text(cr, col2 + 64.0 * s, hh + 51.0 * s, f"Mode: {mode_name}", 8.0 * s, yellow, mono=True)
+        self._draw_cairo_text(cr, pad_x, hh + 66.0 * s, "Status  ", 8.0 * s, cyan, bold=True, mono=True)
+        self._draw_cairo_text(cr, col2, hh + 66.0 * s, "OK  •  9 targets ready", 8.0 * s, green, bold=True, mono=True)
 
         # Selection highlight bar (line 5)
-        _rounded_rect_path(cr, 10.0, 99.0, 210.0, 15.0, 3.0)  # type: ignore[arg-type]
+        sel_w = min(width - 2.0 * pad_x, max(220.0 * s, width * 0.62))
+        _rounded_rect_path(cr, pad_x - 2.0 * s, hh + 75.0 * s, sel_w, 15.5 * s, 3.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, sel_bg)
         cr.fill()  # type: ignore[attr-defined]
         sel_label = f"selected output  •  {contrast_val:.1f}:1" if contrast_val > 0 else "selected output"
-        self._draw_cairo_text(cr, 15.0, 109.6, sel_label, 7.9, sel_fg, bold=True, mono=True)
+        self._draw_cairo_text(cr, pad_x + 3.0 * s, hh + 85.8 * s, sel_label, 7.9 * s, sel_fg, bold=True, mono=True, max_width=sel_w - 8.0 * s)
 
-        # 16 ANSI color blocks (color0..color7 and color8..color15)
-        block_w = 24.0
-        block_h = 11.0
-        gap = 5.0
+        # 16 ANSI color blocks (color0..color7 and color8..color15) spanning gracefully
+        gap = 5.5 * s
+        grid_max_w = min(width - 2.0 * pad_x, 320.0 * s)
+        block_w = max(22.0 * s, (grid_max_w - 7.0 * gap) / 8.0)
+        block_h = 11.5 * s
         for row_i in range(2):
-            by = 123.0 + row_i * 15.0
+            by = hh + 99.0 * s + row_i * (block_h + 4.5 * s)
             for col_i in range(8):
                 idx = row_i * 8 + col_i
                 c_hex = self._preview_color(f"color{idx}", fg)
-                bx = 12.0 + col_i * (block_w + gap)
-                _rounded_rect_path(cr, bx, by, block_w, block_h, 2.5)  # type: ignore[arg-type]
+                bx = pad_x + col_i * (block_w + gap)
+                _rounded_rect_path(cr, bx, by, block_w, block_h, 2.5 * s)  # type: ignore[arg-type]
                 self._set_hex_source(cr, c_hex)
                 cr.fill()  # type: ignore[attr-defined]
-                _rounded_rect_path(cr, bx + 0.4, by + 0.4, block_w - 0.8, block_h - 0.8, 2.2)  # type: ignore[arg-type]
+                _rounded_rect_path(cr, bx + 0.4, by + 0.4, block_w - 0.8, block_h - 0.8, 2.2 * s)  # type: ignore[arg-type]
                 self._set_hex_source(cr, border, 0.55)
-                cr.set_line_width(0.7)  # type: ignore[attr-defined]
+                cr.set_line_width(max(0.7, 0.65 * s))  # type: ignore[attr-defined]
                 cr.stroke()  # type: ignore[attr-defined]
 
-        # Bottom prompt with solid cursor block
-        self._draw_cairo_text(cr, 12.0, 170.0, "❯ ", 8.5, green, bold=True, mono=True)
+        # Bottom prompt with solid cursor block anchored cleanly to bottom edge
+        prompt_y = height - 15.0 * s
+        self._draw_cairo_text(cr, pad_x, prompt_y, "❯ ", 8.5 * s, green, bold=True, mono=True)
         self._set_hex_source(cr, cursor)
-        cr.rectangle(26.0, 160.5, 6.5, 12.0)  # type: ignore[attr-defined]
+        cr.rectangle(pad_x + 14.0 * s, prompt_y - 9.5 * s, 6.5 * s, 12.0 * s)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 37.0, 170.0, "pigmint apply", 8.0, muted, mono=True, alpha=0.58)
+        self._draw_cairo_text(cr, pad_x + 25.0 * s, prompt_y, "pigmint apply", 8.0 * s, muted, mono=True, alpha=0.58)
 
     def _draw_preview_browser(self, cr: object, width: float, height: float) -> None:
         fg = self._preview_color("foreground", "#cdd6f4")
@@ -1932,165 +2011,171 @@ class PigmintWindow:
         mode_str = (self.palette.mode.upper() if self.palette is not None else "DARK")
         extract_str = (self.palette.extract_mode if self.palette is not None else "auto")
 
-        # Viewport
+        s = max(0.85, min(width / 348.0, height / 186.0))
+
+        # Full-bleed viewport
         self._set_hex_source(cr, window_bg)
         cr.rectangle(0.0, 0.0, width, height)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         # Top tab strip
         self._set_hex_source(cr, _mix_hex(header_bg, accent, 0.14))
-        cr.rectangle(0.0, 0.0, width, 26.0)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, 0.0, width, 26.0 * s)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         # Active tab
-        _rounded_rect_path(cr, 8.0, 5.0, 126.0, 22.0, 5.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, 8.0 * s, 5.0 * s, 128.0 * s, 22.0 * s, 5.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, panel_bg)
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, accent)
-        cr.arc(19.0, 15.5, 3.0, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(19.0 * s, 15.5 * s, 3.0 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 26.0, 18.2, "Pigmint — Mint", 7.8, fg, bold=True)
+        self._draw_cairo_text(cr, 26.0 * s, 18.2 * s, "Pigmint — Mint", 7.8 * s, fg, bold=True)
         # Inactive tab
-        _rounded_rect_path(cr, 138.0, 7.0, 68.0, 16.0, 4.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, 140.0 * s, 7.0 * s, 68.0 * s, 16.0 * s, 4.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, card_bg, 0.65)
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 150.0, 18.0, "GitHub", 7.6, dark_fg)
-        self._draw_cairo_text(cr, 214.0, 18.5, "+", 9.5, muted, bold=True)
+        self._draw_cairo_text(cr, 152.0 * s, 18.0 * s, "GitHub", 7.6 * s, dark_fg)
+        self._draw_cairo_text(cr, 216.0 * s, 18.5 * s, "+", 9.5 * s, muted, bold=True)
         # Window controls
         self._set_hex_source(cr, muted, 0.5)
-        cr.arc(width - 37.0, 13.0, 3.3, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(width - 37.0 * s, 13.0 * s, 3.3 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        cr.arc(width - 25.0, 13.0, 3.3, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(width - 25.0 * s, 13.0 * s, 3.3 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, accent)
-        cr.arc(width - 13.0, 13.0, 3.8, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(width - 13.0 * s, 13.0 * s, 3.8 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
         # Navigation + omnibox bar
         self._set_hex_source(cr, panel_bg)
-        cr.rectangle(0.0, 26.0, width, 26.0)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, 26.0 * s, width, 26.0 * s)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, 10.0, 42.5, "‹   ›   ↻", 9.6, muted, bold=True)
+        self._draw_cairo_text(cr, 10.0 * s, 42.5 * s, "‹   ›   ↻", 9.6 * s, muted, bold=True)
         # Rounded URL omnibox with accent focus ring
-        ox, oy, ow, oh = 60.0, 30.0, width - 74.0, 18.0
-        _rounded_rect_path(cr, ox, oy, ow, oh, 9.0)  # type: ignore[arg-type]
+        ox, oy, ow, oh = 60.0 * s, 30.0 * s, max(80.0, width - 74.0 * s), 18.0 * s
+        _rounded_rect_path(cr, ox, oy, ow, oh, 9.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, view_bg)
         cr.fill()  # type: ignore[attr-defined]
-        _rounded_rect_path(cr, ox + 0.75, oy + 0.75, ow - 1.5, oh - 1.5, 8.25)  # type: ignore[arg-type]
+        ring_w = max(1.2, 1.3 * s)
+        _rounded_rect_path(cr, ox + ring_w * 0.5, oy + ring_w * 0.5, ow - ring_w, oh - ring_w, 9.0 * s - ring_w * 0.5)  # type: ignore[arg-type]
         self._set_hex_source(cr, accent)
-        cr.set_line_width(1.5)  # type: ignore[attr-defined]
+        cr.set_line_width(ring_w)  # type: ignore[attr-defined]
         cr.stroke()  # type: ignore[attr-defined]
         self._set_hex_source(cr, green)
-        cr.arc(ox + 10.5, oy + oh / 2.0, 2.4, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+        cr.arc(ox + 10.5 * s, oy + oh / 2.0, 2.4 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._draw_cairo_text(
             cr,
-            ox + 18.0,
-            oy + 11.9,
+            ox + 18.0 * s,
+            oy + 11.9 * s,
             "https://github.com/yonisirote/pigmint",
-            7.4,
+            7.4 * s,
             fg,
-            max_width=ow - 26.0,
+            max_width=ow - 26.0 * s,
         )
 
         # Bookmarks strip
         self._set_hex_source(cr, panel_bg)
-        cr.rectangle(0.0, 52.0, width, 18.0)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, 52.0 * s, width, 18.0 * s)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         self._set_hex_source(cr, border)
-        cr.rectangle(0.0, 69.0, width, 1.0)  # type: ignore[attr-defined]
+        cr.rectangle(0.0, 70.0 * s - 1.0, width, 1.0)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         bms = (("Docs", accent), ("Themes", secondary), ("GitHub", blue), ("Mint", green))
-        bx = 10.0
+        bx = 10.0 * s
         for label, dot_col in bms:
-            bw = 54.0
-            _rounded_rect_path(cr, bx, 54.5, bw, 12.0, 3.5)  # type: ignore[arg-type]
+            bw = 54.0 * s
+            _rounded_rect_path(cr, bx, 54.5 * s, bw, 12.0 * s, 3.5 * s)  # type: ignore[arg-type]
             self._set_hex_source(cr, card_bg)
             cr.fill()  # type: ignore[attr-defined]
-            _rounded_rect_path(cr, bx + 0.3, 54.8, bw - 0.6, 11.4, 3.2)  # type: ignore[arg-type]
+            _rounded_rect_path(cr, bx + 0.4, 54.5 * s + 0.4, bw - 0.8, 12.0 * s - 0.8, 3.2 * s)  # type: ignore[arg-type]
             self._set_hex_source(cr, border, 0.65)
-            cr.set_line_width(0.6)  # type: ignore[attr-defined]
+            cr.set_line_width(max(0.6, 0.55 * s))  # type: ignore[attr-defined]
             cr.stroke()  # type: ignore[attr-defined]
             self._set_hex_source(cr, dot_col)
-            cr.arc(bx + 7.5, 60.5, 2.0, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+            cr.arc(bx + 7.5 * s, 60.5 * s, 2.0 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
             cr.fill()  # type: ignore[attr-defined]
-            self._draw_cairo_text(cr, bx + 13.0, 63.0, label, 6.7, dark_fg)
-            bx += bw + 6.0
+            self._draw_cairo_text(cr, bx + 13.0 * s, 63.0 * s, label, 6.7 * s, dark_fg)
+            bx += bw + 6.0 * s
 
-        # Dashboard card
-        cx, cy, cw, ch = 14.0, 79.0, width - 28.0, 96.0
-        _rounded_rect_path(cr, cx, cy, cw, ch, 8.0)  # type: ignore[arg-type]
+        # Dashboard card filling the entire viewport height cleanly
+        cx, cy = 14.0 * s, 80.0 * s
+        cw = max(120.0, width - 28.0 * s)
+        ch = max(92.0 * s, height - cy - 12.0 * s)
+        _rounded_rect_path(cr, cx, cy, cw, ch, 8.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, card_bg)
         cr.fill()  # type: ignore[attr-defined]
-        _rounded_rect_path(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0, 7.5)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0, 7.5 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, border)
-        cr.set_line_width(1.0)  # type: ignore[attr-defined]
+        cr.set_line_width(max(1.0, 0.9 * s))  # type: ignore[attr-defined]
         cr.stroke()  # type: ignore[attr-defined]
 
-        self._draw_cairo_text(cr, cx + 14.0, cy + 20.0, "Pigmint Theme Studio", 10.6, fg, bold=True)
+        self._draw_cairo_text(cr, cx + 14.0 * s, cy + 20.0 * s, "Pigmint Theme Studio", 10.6 * s, fg, bold=True)
         self._draw_cairo_text(
             cr,
-            cx + 14.0,
-            cy + 33.0,
+            cx + 14.0 * s,
+            cy + 33.0 * s,
             "Live wallpaper-derived palette for Linux Mint",
-            7.6,
+            7.6 * s,
             muted,
-            max_width=cw - 28.0,
+            max_width=cw - 28.0 * s,
         )
 
         # Primary CTA button & secondary badge
-        _rounded_rect_path(cr, cx + 14.0, cy + 41.0, 78.0, 17.0, 5.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, cx + 14.0 * s, cy + 42.0 * s, 80.0 * s, 17.5 * s, 5.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, accent)
         cr.fill()  # type: ignore[attr-defined]
-        self._draw_cairo_text(cr, cx + 26.5, cy + 52.3, "Apply Theme", 7.6, on_accent, bold=True)
+        self._draw_cairo_text(cr, cx + 26.5 * s, cy + 53.5 * s, "Apply Theme", 7.6 * s, on_accent, bold=True)
 
-        _rounded_rect_path(cr, cx + 99.0, cy + 41.0, 88.0, 17.0, 5.0)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, cx + 101.0 * s, cy + 42.0 * s, 90.0 * s, 17.5 * s, 5.0 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, secondary, 0.22)
         cr.fill()  # type: ignore[attr-defined]
-        _rounded_rect_path(cr, cx + 99.5, cy + 41.5, 87.0, 16.0, 4.6)  # type: ignore[arg-type]
+        _rounded_rect_path(cr, cx + 101.0 * s + 0.5, cy + 42.0 * s + 0.5, 90.0 * s - 1.0, 17.5 * s - 1.0, 4.6 * s)  # type: ignore[arg-type]
         self._set_hex_source(cr, secondary, 0.8)
-        cr.set_line_width(0.8)  # type: ignore[attr-defined]
+        cr.set_line_width(max(0.8, 0.7 * s))  # type: ignore[attr-defined]
         cr.stroke()  # type: ignore[attr-defined]
         self._draw_cairo_text(
             cr,
-            cx + 107.0,
-            cy + 52.1,
+            cx + 109.0 * s,
+            cy + 53.3 * s,
             f"{mode_str} • {extract_str}",
-            7.0,
+            7.0 * s,
             fg,
             bold=True,
-            max_width=74.0,
+            max_width=76.0 * s,
         )
 
-        # 3 accent-tinted mini tiles
+        # 3 accent-tinted mini tiles anchored neatly to fill lower card area
         tiles = (
             ("Accent", accent, _mix_hex(card_bg, accent, 0.22)),
             ("Secondary", secondary, _mix_hex(card_bg, secondary, 0.22)),
             ("Folders", folder_body, panel_bg),
         )
-        tile_w = (cw - 28.0 - 16.0) / 3.0
+        tile_w = (cw - 28.0 * s - 16.0 * s) / 3.0
+        tile_h = max(24.0 * s, min(38.0 * s, ch - 76.0 * s))
+        ty = cy + ch - tile_h - 10.0 * s
         for ti, (tlabel, tcol, tbg) in enumerate(tiles):
-            tx = cx + 14.0 + ti * (tile_w + 8.0)
-            ty = cy + 64.0
-            _rounded_rect_path(cr, tx, ty, tile_w, 24.0, 5.0)  # type: ignore[arg-type]
+            tx = cx + 14.0 * s + ti * (tile_w + 8.0 * s)
+            _rounded_rect_path(cr, tx, ty, tile_w, tile_h, 5.0 * s)  # type: ignore[arg-type]
             self._set_hex_source(cr, tbg)
             cr.fill()  # type: ignore[attr-defined]
-            _rounded_rect_path(cr, tx + 0.4, ty + 0.4, tile_w - 0.8, 23.2, 4.6)  # type: ignore[arg-type]
+            _rounded_rect_path(cr, tx + 0.4, ty + 0.4, tile_w - 0.8, tile_h - 0.8, 4.6 * s)  # type: ignore[arg-type]
             self._set_hex_source(cr, _mix_hex(border, tcol, 0.35), 0.85)
-            cr.set_line_width(0.8)  # type: ignore[attr-defined]
+            cr.set_line_width(max(0.8, 0.7 * s))  # type: ignore[attr-defined]
             cr.stroke()  # type: ignore[attr-defined]
             self._set_hex_source(cr, tcol)
-            cr.arc(tx + 10.0, ty + 12.0, 3.6, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
+            cr.arc(tx + 10.5 * s, ty + tile_h / 2.0, 3.8 * s, 0.0, 2.0 * math.pi)  # type: ignore[attr-defined]
             cr.fill()  # type: ignore[attr-defined]
-            self._draw_cairo_text(cr, tx + 18.0, ty + 10.5, tlabel, 6.6, muted)
-            self._draw_cairo_text(cr, tx + 18.0, ty + 19.0, tcol, 6.7, fg, mono=True)
+            self._draw_cairo_text(cr, tx + 19.0 * s, ty + tile_h / 2.0 - 1.8 * s, tlabel, 6.8 * s, muted)
+            self._draw_cairo_text(cr, tx + 19.0 * s, ty + tile_h / 2.0 + 7.2 * s, tcol, 7.0 * s, fg, mono=True)
 
     def _on_draw_preview(self, widget: "Gtk.DrawingArea", cr: object) -> bool:
         width = widget.get_allocated_width()
         height = widget.get_allocated_height()
         if width <= 1:
-            width = 348
+            width = 620
         if height <= 1:
-            height = 186
+            height = 340
 
         cr.save()  # type: ignore[attr-defined]
         _rounded_rect_path(cr, 0.0, 0.0, float(width), float(height), 10.0)  # type: ignore[arg-type]
@@ -2101,14 +2186,14 @@ class PigmintWindow:
             if self._preview_pixbuf is None:
                 text = "No wallpaper selected"
                 cr.select_font_face("sans-serif", 0, 0)  # type: ignore[attr-defined]
-                cr.set_font_size(12.5)  # type: ignore[attr-defined]
+                cr.set_font_size(14.0)  # type: ignore[attr-defined]
                 ext = cr.text_extents(text)  # type: ignore[attr-defined]
                 self._draw_cairo_text(
                     cr,
                     (width - ext.width) / 2.0 - ext.x_bearing,
                     (height - ext.height) / 2.0 - ext.y_bearing,
                     text,
-                    12.5,
+                    14.0,
                     self._preview_color("muted", "#9ca3af"),
                 )
         elif mode == "files":
@@ -2137,9 +2222,9 @@ class PigmintWindow:
         width = widget.get_allocated_width()
         height = widget.get_allocated_height()
         if width <= 1:
-            width = 96
+            width = 102
         if height <= 1:
-            height = 60
+            height = 62
 
         pb = getattr(widget, "_pigmint_pixbuf", None)
         cr.save()  # type: ignore[attr-defined]

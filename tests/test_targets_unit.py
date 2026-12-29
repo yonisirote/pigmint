@@ -26,7 +26,16 @@ from pigmint.targets.browsers import (
     cleanup_firefox,
 )
 from pigmint.targets.cinnamon_gtk import _gtk3_override_css, remap_css_colors, remap_png_accent
-from pigmint.targets.icons import _hue_in_band, _recolor_folder_png, _recolor_folder_svg, discover_icon_bases
+from pigmint.targets.icons import (
+    _ICON_CACHE_VERSION,
+    _collect_inherited_places_dirs,
+    _hue_in_band,
+    _icon_cache_key,
+    _read_theme_inherits,
+    _recolor_folder_png,
+    _recolor_folder_svg,
+    discover_icon_bases,
+)
 from pigmint.watcher import WallpaperWatcher, parse_picture_uri
 
 
@@ -1544,3 +1553,189 @@ def test_config_icon_base_persistence_and_svg_helper(
     result = dst_svg.read_text(encoding="utf-8")
     assert "rgb(110, 178, 92)" not in result
     assert 'id="#6eb25c"' in result
+
+
+def test_humanity_svg_directories_are_scalable_and_recolor_full_orange_gradient(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    sys_icons = tmp_path / "sys_icons"
+    humanity = sys_icons / "Humanity"
+    for rel in ("places/48", "places/48@2x", "places/64", "places/128"):
+        (humanity / rel).mkdir(parents=True)
+    (humanity / "index.theme").write_text(
+        "[Icon Theme]\nName=Humanity\nInherits=Adwaita,hicolor\nDirectories=places/48,places/48@2x,places/64,places/128\n",
+        encoding="utf-8",
+    )
+
+    folder_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">\n'
+        '  <defs>\n'
+        '    <linearGradient id="folderGrad">\n'
+        '      <stop offset="0" style="stop-color:#fce94f"/>\n'
+        '      <stop offset="1" style="stop-color:#ce5c00"/>\n'
+        '    </linearGradient>\n'
+        '  </defs>\n'
+        '  <path style="fill:#e9b96e;stop-color:#ce5c00;stroke:#8f5902" d="M4 12h56v40H4z"/>\n'
+        '  <rect fill="rgb(96%, 47%, 0%)" width="20" height="10"/>\n'
+        '  <circle fill="#3465a4" cx="10" cy="10" r="2"/>\n'
+        '</svg>\n'
+    )
+    (humanity / "places" / "48" / "folder.svg").write_text(folder_svg, encoding="utf-8")
+    (humanity / "places" / "48" / "inode-directory.svg").symlink_to("folder.svg")
+    (humanity / "places" / "48@2x" / "folder.svg").write_text(folder_svg, encoding="utf-8")
+    (humanity / "places" / "64" / "folder.svg").write_text(folder_svg, encoding="utf-8")
+    # Pure-PNG size dir should remain Type=Fixed
+    Image.new("RGBA", (128, 128), (206, 92, 0, 255)).save(humanity / "places" / "128" / "folder.png")
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=sys_icons,
+    )
+    rep = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#3d7bff",
+        only_targets=("icons",),
+        icon_base="Humanity",
+    )
+    assert rep.ok
+
+    out_dir = isolated_paths.icons_dir / rep.icon_theme_name
+    index_txt = (out_dir / "index.theme").read_text(encoding="utf-8")
+
+    # Parse INI sections manually to verify exact per-directory keys
+    sections: Dict[str, Dict[str, str]] = {}
+    current = ""
+    for line in index_txt.splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            current = s[1:-1]
+            sections[current] = {}
+        elif "=" in s and current:
+            k, v = s.split("=", 1)
+            sections[current][k.strip()] = v.strip()
+
+    for scalable_dir in ("places/48", "places/64"):
+        assert sections[scalable_dir]["Type"] == "Scalable"
+        assert sections[scalable_dir]["MinSize"] == "8"
+        assert sections[scalable_dir]["MaxSize"] == "512"
+        assert sections[scalable_dir]["Context"] == "Places"
+        assert "Scale" not in sections[scalable_dir]
+
+    assert sections["places/48@2x"]["Type"] == "Scalable"
+    assert sections["places/48@2x"]["Scale"] == "2"
+    assert sections["places/48@2x"]["MinSize"] == "8"
+    assert sections["places/48@2x"]["MaxSize"] == "512"
+    assert sections["places/128"]["Type"] == "Fixed"
+
+    # All orange/amber/brown/yellow stops must be recolored away from original values
+    for rel in ("places/48/folder.svg", "places/64/folder.svg"):
+        out_svg = (out_dir / rel).read_text(encoding="utf-8")
+        for orig_hex in ("#e9b96e", "#ce5c00", "#8f5902", "#fce94f"):
+            assert orig_hex not in out_svg.lower(), f"{orig_hex} remained in {rel}: {out_svg}"
+        assert "rgb(96%, 47%, 0%)" not in out_svg
+        assert "#3465a4" in out_svg  # unrelated blue preserved
+
+    # Pure sibling symlink preserved
+    sib = out_dir / "places" / "48" / "inode-directory.svg"
+    assert sib.is_symlink()
+    assert os.readlink(sib) == "folder.svg"
+
+
+def test_humanity_dark_merges_inherited_places_and_dereferences_external_symlinks(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    sys_icons = tmp_path / "sys_icons"
+    for generic in ("Adwaita", "hicolor", "Mint-Y"):
+        (sys_icons / generic / "places" / "48").mkdir(parents=True)
+        (sys_icons / generic / "places" / "48" / "should-not-merge.svg").write_text("<svg/>", encoding="utf-8")
+
+    humanity = sys_icons / "Humanity"
+    (humanity / "places" / "48").mkdir(parents=True)
+    (humanity / "index.theme").write_text(
+        "[Icon Theme]\nName=Humanity\nInherits=Adwaita,Mint-Y,hicolor\n",
+        encoding="utf-8",
+    )
+    parent_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">\n'
+        '  <path style="fill:#e9b96e;stop-color:#ce5c00;stroke:#8f5902" d="M2 8h44v32H2z"/>\n'
+        '</svg>\n'
+    )
+    (humanity / "places" / "48" / "folder.svg").write_text(parent_svg, encoding="utf-8")
+
+    humanity_dark = sys_icons / "Humanity-Dark"
+    (humanity_dark / "places" / "16").mkdir(parents=True)
+    (humanity_dark / "places" / "22").mkdir(parents=True)
+    (humanity_dark / "index.theme").write_text(
+        "[Icon Theme]\nName=Humanity-Dark\nInherits=Humanity,hicolor\n",
+        encoding="utf-8",
+    )
+    (humanity_dark / "places" / "16" / "folder.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="#ce5c00" width="16" height="12"/></svg>\n',
+        encoding="utf-8",
+    )
+    # External symlink pointing outside size_dir to parent theme's 48px folder.svg
+    (humanity_dark / "places" / "22" / "folder.svg").symlink_to("../../../Humanity/places/48/folder.svg")
+
+    assert _ICON_CACHE_VERSION == "v3"
+    assert _read_theme_inherits(humanity_dark) == ["Humanity", "hicolor"]
+    merged_dirs = _collect_inherited_places_dirs("Humanity-Dark", [sys_icons])
+    assert merged_dirs == [humanity / "places", humanity_dark / "places"]
+
+    # Cache key must change if the merged dir list differs
+    pal = extract_palette(sample_wallpapers["sunset_cyber"], accent_override="#3d7bff")
+    key_single = _icon_cache_key("Humanity-Dark", [humanity_dark / "places"], 100, pal)
+    key_merged = _icon_cache_key("Humanity-Dark", merged_dirs, 100, pal)
+    assert key_single != key_merged
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=sys_icons,
+    )
+    rep = engine.apply(
+        sample_wallpapers["sunset_cyber"],
+        accent_override="#3d7bff",
+        only_targets=("icons",),
+        icon_base="Humanity-Dark",
+    )
+    assert rep.ok
+
+    out_dir = isolated_paths.icons_dir / rep.icon_theme_name
+    assert not (out_dir / "places" / "48" / "should-not-merge.svg").exists()
+
+    # Inherited 48/folder.svg exists and is recolored away from orange
+    inherited_48 = out_dir / "places" / "48" / "folder.svg"
+    assert inherited_48.is_file()
+    inherited_txt = inherited_48.read_text(encoding="utf-8").lower()
+    for orig_hex in ("#e9b96e", "#ce5c00", "#8f5902"):
+        assert orig_hex not in inherited_txt
+
+    # External symlink at 22/folder.svg must be dereferenced & recolored (NOT a symlink!)
+    ext_22 = out_dir / "places" / "22" / "folder.svg"
+    assert ext_22.is_file()
+    assert not ext_22.is_symlink()
+    ext_22_txt = ext_22.read_text(encoding="utf-8").lower()
+    for orig_hex in ("#e9b96e", "#ce5c00", "#8f5902"):
+        assert orig_hex not in ext_22_txt
+
+    # 16/folder.svg from child theme is also recolored
+    child_16_txt = (out_dir / "places" / "16" / "folder.svg").read_text(encoding="utf-8").lower()
+    assert "#ce5c00" not in child_16_txt
+
+    # index.theme marks all SVG directories as Type=Scalable
+    idx = (out_dir / "index.theme").read_text(encoding="utf-8")
+    for sec in ("[places/16]", "[places/22]", "[places/48]"):
+        assert sec in idx
+    assert idx.count("Type=Scalable") == 3
+    assert "Type=Fixed" not in idx

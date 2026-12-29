@@ -12,7 +12,7 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from PIL import Image
 
@@ -28,19 +28,26 @@ _IGNORED_ICON_THEMES = frozenset({"default", "hicolor", "LoginIcons"})
 
 _MINT_HUE_BAND: Tuple[float, float] = (98.0, 185.0)
 _MINT_REF_L = 0.68
-_NON_MINT_HUE_HALF_WIDTH = 42.0
+_NON_MINT_HUE_HALF_WIDTH = 55.0
+_GENERIC_INHERIT_FALLBACKS = frozenset({"Adwaita", "gnome", "hicolor", "Mint-Y"})
 
-_ICON_CACHE_VERSION = "v2"
+_ICON_CACHE_VERSION = "v3"
 _MAX_CACHED_ICONS = 8
 _EXCLUDED_ICON_CACHE_FILES = frozenset({"index.theme", "icon-theme.cache"})
 
 _SVG_COLOR_RE = re.compile(
     r"((?<!url\()(?<!id=\")(?<!href=\")#[0-9a-fA-F]{6}\b"
     r"|(?<!url\()(?<!id=\")(?<!href=\")#[0-9a-fA-F]{3}\b"
-    r"|rgba?\(\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?(?:\s*,\s*[0-9.]+)?\s*\))"
+    r"|rgba?\(\s*[0-9]+(?:\.[0-9]+)?%?\s*,\s*[0-9]+(?:\.[0-9]+)?%?\s*,\s*[0-9]+(?:\.[0-9]+)?%?(?:\s*,\s*[0-9.]+)?\s*\))",
+    re.IGNORECASE,
 )
 _RGBA_ALPHA_RE = re.compile(
-    r"^rgba\(\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?\s*,\s*[0-9]+(?:\.[0-9]+)?\s*,\s*([0-9.]+)\s*\)$",
+    r"^rgba\(\s*[0-9]+(?:\.[0-9]+)?%?\s*,\s*[0-9]+(?:\.[0-9]+)?%?\s*,\s*[0-9]+(?:\.[0-9]+)?%?\s*,\s*([0-9.]+)\s*\)$",
+    re.IGNORECASE,
+)
+_RGB_PCT_RE = re.compile(
+    r"^rgba?\(\s*([0-9]+(?:\.[0-9]+)?)%\s*,\s*([0-9]+(?:\.[0-9]+)?)%\s*,\s*([0-9]+(?:\.[0-9]+)?)%"
+    r"(?:\s*,\s*([0-9]+(?:\.[0-9]+)?))?\s*\)$",
     re.IGNORECASE,
 )
 
@@ -112,6 +119,94 @@ def _find_places_dir(name: str, roots: List[Path]) -> Optional[Path]:
         if places.is_dir():
             return places
     return None
+
+
+def _find_theme_dir(name: str, roots: List[Path]) -> Optional[Path]:
+    for root in roots:
+        candidate = root / name
+        if (candidate / "places").is_dir():
+            return candidate
+    for root in roots:
+        candidate = root / name
+        if (candidate / "index.theme").is_file():
+            return candidate
+    return None
+
+
+def _read_theme_inherits(theme_dir: Path) -> List[str]:
+    """Parse Inherits= entries from the [Icon Theme] section of index.theme."""
+    index_path = theme_dir / "index.theme"
+    if not index_path.is_file():
+        return []
+    try:
+        text = index_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    in_header = False
+    inherits: List[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_header = line == "[Icon Theme]"
+            continue
+        if in_header and "=" in line:
+            key, val = line.split("=", 1)
+            if key.strip() == "Inherits":
+                for item in val.split(","):
+                    cleaned = item.strip()
+                    if cleaned and cleaned not in inherits:
+                        inherits.append(cleaned)
+                break
+    return inherits
+
+
+def _collect_inherited_places_dirs(base_name: str, roots: List[Path]) -> List[Path]:
+    """Collect ordered places/ directories (parent -> child) for base_name.
+
+    Stops before generic fallback themes (Adwaita, gnome, hicolor, Mint-Y)
+    unless base_name itself is one of those themes.
+    """
+    ordered: List[Path] = []
+    visited: Set[str] = set()
+    seen_paths: Set[Path] = set()
+
+    def _visit(name: str, *, is_root: bool) -> None:
+        if not name or name in visited or name.startswith("Pigmint-Icons"):
+            return
+        if not is_root and name in _GENERIC_INHERIT_FALLBACKS:
+            return
+        visited.add(name)
+        theme_dir = _find_theme_dir(name, roots)
+        if theme_dir is None:
+            return
+        for parent in _read_theme_inherits(theme_dir):
+            _visit(parent, is_root=False)
+        places_dir = theme_dir / "places"
+        if places_dir.is_dir():
+            try:
+                resolved = places_dir.resolve()
+            except OSError:
+                resolved = places_dir
+            if resolved not in seen_paths:
+                seen_paths.add(resolved)
+                ordered.append(places_dir)
+
+    _visit(base_name, is_root=True)
+    return ordered
+
+
+def _parse_svg_color(token: str) -> Tuple[RGB, float]:
+    """Parse hex, rgb()/rgba(), or percentage rgb(r%, g%, b%) SVG color token."""
+    pct_match = _RGB_PCT_RE.match(token.strip())
+    if pct_match:
+        r = max(0, min(255, int(round(float(pct_match.group(1)) * 2.55))))
+        g = max(0, min(255, int(round(float(pct_match.group(2)) * 2.55))))
+        b = max(0, min(255, int(round(float(pct_match.group(3)) * 2.55))))
+        alpha = 1.0 if pct_match.group(4) is None else max(0.0, min(1.0, float(pct_match.group(4))))
+        return (r, g, b), alpha
+    return parse_color(token)
 
 
 def _normalize_mint_variant(name: str, roots: List[Path]) -> str:
@@ -199,7 +294,7 @@ def _resolve_icon_base(ctx: TargetContext) -> Tuple[Optional[str], Optional[Path
 
 
 def _dominant_hue_band_from_samples(samples: List[Tuple[float, float, float]]) -> Optional[Tuple[Tuple[float, float], float]]:
-    """Compute dominant (±42°) OKLCH hue band and reference lightness from (L, C, H) samples."""
+    """Compute dominant (±55°) OKLCH hue band and reference lightness from (L, C, H) samples."""
     if not samples:
         return None
     bins = [0.0] * 36
@@ -233,56 +328,66 @@ def _dominant_hue_band_from_samples(samples: List[Tuple[float, float, float]]) -
     return (low, high), ref_l
 
 
-def _detect_folder_hue_band(base_name: str, places_dir: Path) -> Tuple[Tuple[float, float], float]:
-    """Return (hue_band, ref_l) for Mint themes or auto-detect from a non-Mint folder icon."""
+def _detect_folder_hue_band(
+    base_name: str,
+    places_dirs: Path | Sequence[Path],
+) -> Tuple[Tuple[float, float], float]:
+    """Return (hue_band, ref_l) for Mint themes or auto-detect from non-Mint folder icons.
+
+    When multiple inherited places/ directories are supplied (ordered parent -> child),
+    each preferred size is checked child-first so e.g. Humanity-Dark can fall back to
+    Humanity/places/48/folder.svg.
+    """
     if _is_mint_theme(base_name):
         return _MINT_HUE_BAND, _MINT_REF_L
 
+    search_dirs = [places_dirs] if isinstance(places_dirs, Path) else list(reversed(places_dirs))
     preferred_dirs = ("48", "64", "scalable", "32", "128", "24", "22", "16")
     for sub in preferred_dirs:
-        sub_dir = places_dir / sub
-        if not sub_dir.is_dir():
-            continue
-        png_rep = sub_dir / "folder.png"
-        if png_rep.is_file():
-            try:
-                with Image.open(png_rep) as im:
-                    rgba = im.convert("RGBA")
-                    if rgba.width > 64 or rgba.height > 64:
-                        rgba.thumbnail((64, 64), Image.Resampling.NEAREST)
-                    samples: List[Tuple[float, float, float]] = []
-                    pixels = rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata()
-                    for r, g, b, a in pixels:
-                        if a < 128 or (r == g == b):
+        for places_dir in search_dirs:
+            sub_dir = places_dir / sub
+            if not sub_dir.is_dir():
+                continue
+            png_rep = sub_dir / "folder.png"
+            if png_rep.is_file():
+                try:
+                    with Image.open(png_rep) as im:
+                        rgba = im.convert("RGBA")
+                        if rgba.width > 64 or rgba.height > 64:
+                            rgba.thumbnail((64, 64), Image.Resampling.NEAREST)
+                        samples: List[Tuple[float, float, float]] = []
+                        pixels = rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata()
+                        for r, g, b, a in pixels:
+                            if a < 128 or (r == g == b):
+                                continue
+                            l_val, c_val, h_val = rgb_to_oklch((r, g, b))
+                            if c_val >= 0.04:
+                                samples.append((l_val, c_val, h_val))
+                        detected = _dominant_hue_band_from_samples(samples)
+                        if detected is not None:
+                            return detected
+                except OSError:
+                    pass
+            svg_rep = sub_dir / "folder.svg"
+            if svg_rep.is_file():
+                try:
+                    text = svg_rep.read_text(encoding="utf-8", errors="ignore")
+                    samples = []
+                    for match in _SVG_COLOR_RE.finditer(text):
+                        try:
+                            rgb, alpha = _parse_svg_color(match.group(1))
+                        except ValueError:
                             continue
-                        l_val, c_val, h_val = rgb_to_oklch((r, g, b))
+                        if alpha < 0.5 or (rgb[0] == rgb[1] == rgb[2]):
+                            continue
+                        l_val, c_val, h_val = rgb_to_oklch(rgb)
                         if c_val >= 0.04:
                             samples.append((l_val, c_val, h_val))
                     detected = _dominant_hue_band_from_samples(samples)
                     if detected is not None:
                         return detected
-            except OSError:
-                pass
-        svg_rep = sub_dir / "folder.svg"
-        if svg_rep.is_file():
-            try:
-                text = svg_rep.read_text(encoding="utf-8", errors="ignore")
-                samples = []
-                for match in _SVG_COLOR_RE.finditer(text):
-                    try:
-                        rgb, alpha = parse_color(match.group(1))
-                    except ValueError:
-                        continue
-                    if alpha < 0.5 or (rgb[0] == rgb[1] == rgb[2]):
-                        continue
-                    l_val, c_val, h_val = rgb_to_oklch(rgb)
-                    if c_val >= 0.04:
-                        samples.append((l_val, c_val, h_val))
-                detected = _dominant_hue_band_from_samples(samples)
-                if detected is not None:
-                    return detected
-            except OSError:
-                pass
+                except OSError:
+                    pass
 
     return _MINT_HUE_BAND, _MINT_REF_L
 
@@ -293,17 +398,28 @@ def _cache_root(ctx: TargetContext) -> Path:
 
 def _icon_cache_key(
     base_name: str,
-    places_dir: Path,
+    places_dirs: Path | Sequence[Path],
     mtime_ns: int,
     palette: Palette,
     hue_band: Tuple[float, float] = _MINT_HUE_BAND,
     ref_l: float = _MINT_REF_L,
 ) -> str:
+    if isinstance(places_dirs, Path):
+        dirs_token = f"{places_dirs}:{mtime_ns}"
+    else:
+        parts: List[str] = []
+        for p_dir in places_dirs:
+            try:
+                dir_mtime = p_dir.stat().st_mtime_ns
+            except OSError:
+                dir_mtime = 0
+            parts.append(f"{p_dir}:{dir_mtime}")
+        dirs_token = "|".join(parts)
     payload = "\x00".join(
         (
             _ICON_CACHE_VERSION,
             base_name,
-            str(places_dir),
+            dirs_token,
             str(mtime_ns),
             f"{hue_band[0]:.2f}:{hue_band[1]:.2f}:{ref_l:.4f}",
             palette.folder_body,
@@ -560,7 +676,7 @@ def _recolor_folder_svg(
         if token in resolved:
             continue
         try:
-            rgb, _alpha = parse_color(token)
+            rgb, _alpha = _parse_svg_color(token)
         except ValueError:
             resolved[token] = token
             computed[token] = token
@@ -603,6 +719,19 @@ def _folder_svg(palette: Palette, symbol: str = "") -> str:
         f"  {glyph}\n"
         "</svg>\n"
     )
+
+
+def _dir_contains_svg(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                if entry.name.lower().endswith(".svg") and entry.is_file():
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def _write_mint_index(
@@ -661,7 +790,14 @@ def _write_mint_index(
                 lines.extend([f"[{d}]", "Size=48", "MinSize=16", "MaxSize=512", "Context=Places", "Type=Scalable", ""])
                 continue
             base_size = int(num_part)
-            lines.extend([f"[{d}]", f"Size={base_size}", f"Scale={scale}", "Context=Places", "Type=Fixed", ""])
+            if _dir_contains_svg(stage_dir / d):
+                entry_lines = [f"[{d}]", f"Size={base_size}"]
+                if scale > 1:
+                    entry_lines.append(f"Scale={scale}")
+                entry_lines.extend(["MinSize=8", "MaxSize=512", "Context=Places", "Type=Scalable", ""])
+                lines.extend(entry_lines)
+            else:
+                lines.extend([f"[{d}]", f"Size={base_size}", f"Scale={scale}", "Context=Places", "Type=Fixed", ""])
 
     (stage_dir / "index.theme").write_text("\n".join(lines), encoding="utf-8")
 
@@ -691,13 +827,23 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
 
     try:
         if base_name is not None and places_src is not None and places_src.is_dir():
-            hue_band, ref_l = _detect_folder_hue_band(base_name, places_src)
-            src_mtime_ns = places_src.stat().st_mtime_ns
+            roots = _search_roots(ctx.system_icons_dir, home=ctx.paths.home, icons_dir=ctx.paths.icons_dir)
+            places_dirs = _collect_inherited_places_dirs(base_name, roots)
+            if not places_dirs:
+                places_dirs = [places_src]
+            hue_band, ref_l = _detect_folder_hue_band(base_name, places_dirs)
+            mtimes: List[int] = []
+            for p_dir in places_dirs:
+                try:
+                    mtimes.append(p_dir.stat().st_mtime_ns)
+                except OSError:
+                    pass
+            src_mtime_ns = max(mtimes, default=0)
             icons_cache_dir = _cache_root(ctx) / "icons"
-            cache_key = _icon_cache_key(base_name, places_src, src_mtime_ns, ctx.palette, hue_band, ref_l)
-            cache_entry = icons_cache_dir / cache_key
+            cache_key = _icon_cache_key(base_name, places_dirs, src_mtime_ns, ctx.palette, hue_band, ref_l)
 
             cache_hit = False
+            cache_entry = icons_cache_dir / cache_key
             if cache_entry.is_dir():
                 try:
                     _materialize_tree(
@@ -723,37 +869,60 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
                 if places_dir.is_dir():
                     subdirs = [f"places/{d.name}" for d in sorted(places_dir.iterdir()) if d.is_dir()]
             else:
+                merged_entries: Dict[str, Dict[str, Path]] = {}
+                for p_dir in places_dirs:
+                    for size_dir in sorted(p_dir.iterdir()):
+                        if not size_dir.is_dir():
+                            continue
+                        bucket = merged_entries.setdefault(size_dir.name, {})
+                        for entry in sorted(size_dir.iterdir()):
+                            bucket[entry.name] = entry
+
                 tasks: List[Tuple[str, Path, Path]] = []
                 symlinks: List[Tuple[Path, str]] = []
-                for size_dir in sorted(places_src.iterdir()):
-                    if not size_dir.is_dir():
-                        continue
-                    rel_sub = f"places/{size_dir.name}"
+                for size_name in sorted(merged_entries):
+                    rel_sub = f"places/{size_name}"
                     out_sub = stage_dir / rel_sub
                     out_sub.mkdir(parents=True, exist_ok=True)
                     subdirs.append(rel_sub)
 
-                    is_symbolic_dir = size_dir.name == "symbolic"
-                    for entry in sorted(size_dir.iterdir()):
-                        dst = out_sub / entry.name
+                    is_symbolic_dir = size_name == "symbolic"
+                    for entry_name, entry in sorted(merged_entries[size_name].items()):
+                        dst = out_sub / entry_name
                         if entry.is_symlink():
-                            symlinks.append((dst, os.readlink(entry)))
+                            link_target = os.readlink(entry)
+                            if "/" not in link_target:
+                                symlinks.append((dst, link_target))
+                                continue
+                            try:
+                                resolved = entry.resolve()
+                            except OSError:
+                                continue
+                            if not resolved.is_file():
+                                continue
+                            src_entry = resolved
                         elif entry.is_file():
-                            suffix = entry.suffix.lower()
-                            if (
-                                not is_symbolic_dir
-                                and suffix == ".png"
-                                and not entry.name.lower().endswith("-symbolic.png")
-                            ):
-                                tasks.append(("png", entry, dst))
-                            elif (
-                                not is_symbolic_dir
-                                and suffix == ".svg"
-                                and not entry.name.lower().endswith("-symbolic.svg")
-                            ):
-                                tasks.append(("svg", entry, dst))
-                            else:
-                                shutil.copy2(entry, dst)
+                            src_entry = entry
+                        else:
+                            continue
+
+                        suffix = src_entry.suffix.lower()
+                        if (
+                            not is_symbolic_dir
+                            and suffix == ".png"
+                            and not entry_name.lower().endswith("-symbolic.png")
+                            and not src_entry.name.lower().endswith("-symbolic.png")
+                        ):
+                            tasks.append(("png", src_entry, dst))
+                        elif (
+                            not is_symbolic_dir
+                            and suffix == ".svg"
+                            and not entry_name.lower().endswith("-symbolic.svg")
+                            and not src_entry.name.lower().endswith("-symbolic.svg")
+                        ):
+                            tasks.append(("svg", src_entry, dst))
+                        else:
+                            shutil.copy2(src_entry, dst)
 
                 if tasks:
                     body_lch = rgb_to_oklch(hex_to_rgb(ctx.palette.folder_body))
