@@ -17,7 +17,7 @@ Dynamic wallpaper-to-system theme engine for **Linux Mint (Cinnamon)**, inspired
     - **Firefox**: Marker-bounded `user.js`, `pigmint-chrome.css`, `pigmint-content.css` across standard & Flatpak profiles.
   - **Apps, Editors & Omarchy Themes**: **T3 Code** (live-watched `~/.t3/userdata/themes/pigmint.json` + safe `settings.json` sync), **VS Code / VSCodium** (`_watch: true` extension with comment-preserving JSONC updates), **Zed** (native `themes/pigmint.json` + comment-preserving `settings.json`), **Obsidian** (auto-discovered vault `.obsidian/snippets/pigmint.css`), **btop** (wired in `btop.conf` + live `SIGUSR2` reload), **qt5ct / qt6ct** (auto-activated under `[Appearance]`), **Neovim**, custom `~/.config/pigmint/templates/*.tpl` (`# pigmint-output: <path>`), `~/.config/pigmint/hooks.d/*`, and direct import of community **Omarchy** theme folders (`pigmint import-omarchy`).
 - **Automatic Wallpaper Watcher & Cycling**: `pigmint watch` auto-rethemes on Cinnamon wallpaper changes; `pigmint next` and `pigmint random` cycle wallpapers (ideal for Cinnamon keyboard shortcuts).
-- **Native GTK3 Studio GUI** (`pigmint gui` / `pigmint-gui`): Live interactive **All (Desktop) / Wallpaper / Files / Terminal / Browser** preview switcher, OKLab palette preview, Hue Shift / Surface Tint / Saturation sliders, click-to-copy & right-click-to-set-accent swatches, Shuffle wallpaper, Saved Themes (`Save` applies & sets wallpaper, `Load`, `Delete`, `Import…`), Icon Base selector, and keyboard shortcuts (`Ctrl+O`, `Ctrl+R`, `Ctrl+S`, `Ctrl+I`, `Ctrl+Z`, `Ctrl+Enter`).
+- **Native GTK3 Studio GUI** (`pigmint gui` / `pigmint-gui`): Live interactive **All (Desktop) / Wallpaper / Files / Terminal / Browser** preview switcher, OKLab palette preview, full ±180° Hue Shift / Surface Tint / Saturation sliders, click-to-copy & right-click-to-set-accent swatches, a keyboard-accessible wallpaper gallery with filtering (`Ctrl+F`), Shuffle, Saved Themes (`Save` applies & sets wallpaper, `Load`, `Delete`, `Import…`), Icon Base selector, and keyboard shortcuts (`Ctrl+O`, `Ctrl+F`, `Ctrl+R`, `Ctrl+S`, `Ctrl+I`, `Ctrl+Z`, `Ctrl+Enter`). Palette recomputes are coalesced during slider drags, Auto-Watch runs without freezing the UI, and Studio prevents closing during system writes.
 - **Safe One-Command Restore** (`pigmint reset`): Restores pre-Pigmint GSettings, GNOME Terminal, VS Code, and Helium/Chromium snapshots, clears managed browser policies, removes marker blocks & generated themes, and preserves `backup.json` if any GSettings restore fails.
 
 ## Installation on Linux Mint
@@ -42,6 +42,11 @@ pigmint apply /path/to/wallpaper.jpg --extract vibrant --tint 0.45 --hue-shift 1
 # Cycle wallpapers (bind to a Cinnamon shortcut like Super+Shift+W)
 pigmint next
 pigmint random
+pigmint random --accent '#ff6633'
+
+# Inspect history and saved themes from scripts
+pigmint history --json
+pigmint list --json
 
 # Import and apply any community Omarchy theme folder or colors.toml
 pigmint import-omarchy /path/to/omarchy-theme-dir
@@ -59,12 +64,14 @@ pigmint watch
 pigmint reset
 ```
 
+When tuning options are omitted, `apply`, `preview`, `export`, `next`, and `random` use your saved `config.toml` values. Explicit CLI options take precedence.
+
 ## Isolated Testing in Linux Mint 22.3 Docker Container
 
 Run all host unit tests (isolated in `tmp_path`, zero host modifications):
 
 ```bash
-pytest -v tests/test_oklab.py tests/test_palette.py tests/test_templates.py tests/test_targets_unit.py
+pytest -v tests/test_oklab.py tests/test_palette.py tests/test_templates.py tests/test_targets_unit.py tests/test_reliability.py
 ```
 
 Build and run the full end-to-end test suite inside a real Linux Mint 22.3 Cinnamon container (`linuxmintd/mint22.3-amd64` + Xvfb + Cinnamon + Nemo + GNOME Terminal + Xed + Firefox + Pigmint GUI):

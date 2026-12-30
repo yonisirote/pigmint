@@ -65,6 +65,8 @@ def _print_apply_report(report: object, as_json: bool) -> int:
     if as_json:
         payload = {
             "ok": report.ok,  # type: ignore[attr-defined]
+            "dry_run": report.dry_run,  # type: ignore[attr-defined]
+            "skipped": report.skipped,  # type: ignore[attr-defined]
             "theme_name": report.theme_name,  # type: ignore[attr-defined]
             "icon_theme_name": report.icon_theme_name,  # type: ignore[attr-defined]
             "mode": report.palette.mode,  # type: ignore[attr-defined]
@@ -125,6 +127,7 @@ def _build_parser() -> argparse.ArgumentParser:
         p_cyc.add_argument("--tint", type=float, default=None, help="Surface tint strength 0.0..1.0")
         p_cyc.add_argument("--saturation", type=float, default=None, help="Chroma scale 0.2..1.8")
         p_cyc.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
+        p_cyc.add_argument("--accent", default=None, help="Override accent hex color (e.g. #ff6633)")
         p_cyc.add_argument(
             "--icon-base",
             default=None,
@@ -150,11 +153,11 @@ def _build_parser() -> argparse.ArgumentParser:
     # preview
     p_prev = sub.add_parser("preview", help="Preview extracted palette swatches without modifying system")
     p_prev.add_argument("wallpaper", help="Path to wallpaper image")
-    p_prev.add_argument("--mode", choices=("auto", "dark", "light"), default="auto")
-    p_prev.add_argument("--extract", choices=EXTRACT_MODES, default="auto")
-    p_prev.add_argument("--tint", type=float, default=0.45)
-    p_prev.add_argument("--saturation", type=float, default=1.0)
-    p_prev.add_argument("--hue-shift", type=float, default=0.0, help="Hue rotation in degrees (-180..180)")
+    p_prev.add_argument("--mode", choices=("auto", "dark", "light"), default=None)
+    p_prev.add_argument("--extract", choices=EXTRACT_MODES, default=None)
+    p_prev.add_argument("--tint", type=float, default=None)
+    p_prev.add_argument("--saturation", type=float, default=None)
+    p_prev.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
     p_prev.add_argument("--accent", default=None)
     p_prev.add_argument("--json", action="store_true")
 
@@ -166,7 +169,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("modes", help="List available extraction modes")
 
     # history / undo
-    sub.add_parser("history", help="Show recent applied wallpaper themes")
+    p_history = sub.add_parser("history", help="Show recent applied wallpaper themes")
+    p_history.add_argument("--json", action="store_true", help="Print history as JSON")
     sub.add_parser("undo", help="Revert to the previously applied theme")
 
     # save / load / delete / list
@@ -176,7 +180,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_load.add_argument("name")
     p_del = sub.add_parser("delete", help="Delete a saved theme")
     p_del.add_argument("name")
-    sub.add_parser("list", help="List saved themes")
+    p_list = sub.add_parser("list", help="List saved themes")
+    p_list.add_argument("--json", action="store_true", help="Print saved theme names as JSON")
 
     # reset
     sub.add_parser("reset", help="Restore original Mint theme/settings captured before Pigmint ran")
@@ -185,11 +190,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_exp = sub.add_parser("export", help="Export Omarchy-compatible colors.toml & palette.json to a directory")
     p_exp.add_argument("wallpaper", help="Path to wallpaper image")
     p_exp.add_argument("--out", required=True, help="Output directory")
-    p_exp.add_argument("--mode", choices=("auto", "dark", "light"), default="auto")
-    p_exp.add_argument("--extract", choices=EXTRACT_MODES, default="auto")
-    p_exp.add_argument("--tint", type=float, default=0.45)
-    p_exp.add_argument("--saturation", type=float, default=1.0)
-    p_exp.add_argument("--hue-shift", type=float, default=0.0, help="Hue rotation in degrees (-180..180)")
+    p_exp.add_argument("--mode", choices=("auto", "dark", "light"), default=None)
+    p_exp.add_argument("--extract", choices=EXTRACT_MODES, default=None)
+    p_exp.add_argument("--tint", type=float, default=None)
+    p_exp.add_argument("--saturation", type=float, default=None)
+    p_exp.add_argument("--hue-shift", type=float, default=None, help="Hue rotation in degrees (-180..180)")
     p_exp.add_argument("--accent", default=None, help="Override accent hex color (e.g. #ff6633)")
 
     return parser
@@ -276,6 +281,7 @@ def _run(args: argparse.Namespace) -> int:
             surface_tint=tint,
             saturation=saturation,
             hue_shift=hue_shift,
+            accent_override=args.accent,
             icon_base=args.icon_base,
             dry_run=args.dry_run,
         )
@@ -308,11 +314,18 @@ def _run(args: argparse.Namespace) -> int:
             print(f"Wallpaper    : {state.get('wallpaper') or 'none'}")
             print(f"Mode         : {state.get('mode') or '-'} ({state.get('extract_mode') or '-'})")
             print(f"Accent       : {state.get('accent') or '-'}")
+            if state.get("last_apply_ok") is False:
+                raw_failed = state.get("failed_targets")
+                failed = ", ".join(str(name) for name in raw_failed) if isinstance(raw_failed, list) else ""
+                print(f"Last apply   : FAILED ({failed or 'unknown target'})")
             print(f"State dir    : {paths.current_dir}")
         return 0
 
     if args.command == "history":
         hist = engine.get_history()
+        if args.json:
+            print(json.dumps(hist, indent=2))
+            return 0
         if not hist:
             print("No history recorded yet.")
             return 0
@@ -357,6 +370,9 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.command == "list":
         saved = engine.list_saved_themes()
+        if args.json:
+            print(json.dumps(saved, indent=2))
+            return 0
         if not saved:
             print("No saved themes yet.")
         else:

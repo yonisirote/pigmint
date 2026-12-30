@@ -145,6 +145,16 @@ def _supports_kwarg(fn: Any, name: str) -> bool:
         return False
 
 
+def _set_accessible_label(widget: Any, name: str, description: Optional[str] = None) -> None:
+    try:
+        accessible = widget.get_accessible()
+        accessible.set_name(name)
+        if description:
+            accessible.set_description(description)
+    except Exception:
+        pass
+
+
 def _format_hue_shift(value: float) -> str:
     rounded = int(round(value))
     return f"{rounded:+d}°"
@@ -152,7 +162,7 @@ def _format_hue_shift(value: float) -> str:
 
 def _clamp_hue_shift(raw: Any) -> float:
     try:
-        return max(-60.0, min(60.0, float(raw)))
+        return max(-180.0, min(180.0, float(raw)))
     except (TypeError, ValueError):
         return 0.0
 
@@ -260,6 +270,15 @@ def _paths_equal(a: Optional[Path], b: Optional[Path]) -> bool:
         return a.resolve() == b.resolve()
     except Exception:
         return a == b
+
+
+def _wallpaper_matches_query(path: Path, query: str) -> bool:
+    """Match all whitespace-separated search terms against the wallpaper path."""
+    terms = query.casefold().split()
+    if not terms:
+        return True
+    haystack = str(path).casefold()
+    return all(term in haystack for term in terms)
 
 
 def _rounded_rect_path(
@@ -378,6 +397,15 @@ def _build_swatch_css(palette: Palette) -> str:
     .pigmint-compact-btn:disabled {{
         opacity: 0.5;
     }}
+    .pigmint-accent-btn:focus,
+    .pigmint-secondary-btn:focus,
+    .pigmint-compact-btn:focus,
+    .pigmint-seg-btn:focus,
+    .pigmint-swatch-pill:focus,
+    .pigmint-thumb:focus {{
+        border-color: {palette.accent};
+        box-shadow: 0 0 0 2px {palette.accent_active};
+    }}
     .pigmint-seg-btn {{
         background-image: none;
         background-color: {palette.panel_bg};
@@ -453,6 +481,10 @@ def _build_swatch_css(palette: Palette) -> str:
         border: 2px solid transparent;
         border-radius: 9px;
         padding: 2px;
+        min-height: 0;
+        min-width: 0;
+        box-shadow: none;
+        text-shadow: none;
     }}
     .pigmint-thumb:hover {{
         border-color: {palette.border};
@@ -533,16 +565,20 @@ class PigmintWindow:
         self.current_wallpaper: Optional[Path] = initial_wallpaper
         self._watch_proc: Optional[subprocess.Popen[str]] = None
         self._watch_guard = False
+        self._watch_busy = False
         self._css_provider: Optional[Gtk.CssProvider] = None
         self._preview_pixbuf: Optional[GdkPixbuf.Pixbuf] = None
-        self._gallery_tiles: List[Tuple[Path, Gtk.EventBox]] = []
-        self._active_tile: Optional[Gtk.EventBox] = None
+        self._gallery_tiles: List[Tuple[Path, Gtk.Button]] = []
+        self._active_tile: Optional[Gtk.Button] = None
         self._swatch_states: List[Dict[str, Any]] = []
         self._icon_path: Optional[Path] = None
         self._busy = False
         self._destroyed = False
         self._recompute_timer_id: Optional[int] = None
         self._extract_gen = 0
+        self._extract_lock = threading.Lock()
+        self._extract_pending: Optional[Dict[str, Any]] = None
+        self._extract_worker_running = False
         self._accent_guard = False
         self._param_guard = False
         self._theme_combo_guard = False
@@ -561,9 +597,10 @@ class PigmintWindow:
 
         self.window = Gtk.Window(title="Pigmint — Linux Mint Wallpaper Theme Studio")
         self.window.set_default_size(1080, 700)
-        self.window.set_size_request(960, 640)
+        self.window.set_size_request(880, 600)
         self.window.set_border_width(8)
         self.window.get_style_context().add_class("pigmint-window")
+        self.window.connect("delete-event", self._on_delete_event)
         self.window.connect("destroy", self._on_destroy)
         self.window.connect("key-press-event", self._on_key_press)
         self._apply_window_icon()
@@ -614,14 +651,15 @@ class PigmintWindow:
         self.theme_combo = Gtk.ComboBoxText()
         self.theme_combo.set_size_request(150, -1)
         self.theme_combo.set_valign(Gtk.Align.CENTER)
-        self.theme_combo.set_tooltip_text("Load a saved theme blueprint")
+        self.theme_combo.set_tooltip_text("Select a saved theme to apply it system-wide")
+        _set_accessible_label(self.theme_combo, "Saved themes", "Selecting a theme applies it system-wide")
         self.theme_combo.connect("changed", self._on_theme_combo_changed)
         themes_bar.pack_start(self.theme_combo, False, False, 0)
 
         self.save_theme_btn = Gtk.Button(label="Save")
         self.save_theme_btn.get_style_context().add_class("pigmint-compact-btn")
         self.save_theme_btn.set_valign(Gtk.Align.CENTER)
-        self.save_theme_btn.set_tooltip_text("Save current theme blueprint (Ctrl+S)")
+        self.save_theme_btn.set_tooltip_text("Apply the current theme and save its blueprint (Ctrl+S)")
         self.save_theme_btn.connect("clicked", self._on_save_theme_clicked)
         themes_bar.pack_start(self.save_theme_btn, False, False, 0)
 
@@ -637,7 +675,7 @@ class PigmintWindow:
         self.import_theme_btn.get_style_context().add_class("pigmint-compact-btn")
         self.import_theme_btn.set_valign(Gtk.Align.CENTER)
         self.import_theme_btn.set_tooltip_text(
-            "Import an Omarchy theme folder or colors.toml (Ctrl+I)"
+            "Import and apply an Omarchy colors.toml (Ctrl+I)"
         )
         self.import_theme_btn.connect("clicked", self._on_import_omarchy_clicked)
         themes_bar.pack_start(self.import_theme_btn, False, False, 0)
@@ -713,10 +751,15 @@ class PigmintWindow:
         preview_card.pack_start(preview_topbar, False, False, 0)
 
         self.preview_area = Gtk.DrawingArea()
-        self.preview_area.set_size_request(560, 268)
+        self.preview_area.set_size_request(480, 240)
         self.preview_area.set_hexpand(True)
         self.preview_area.set_vexpand(True)
         self.preview_area.connect("draw", self._on_draw_preview)
+        _set_accessible_label(
+            self.preview_area,
+            "Live theme preview",
+            "Visual preview of the selected wallpaper and generated palette",
+        )
         preview_card.pack_start(self.preview_area, True, True, 0)
         left.pack_start(preview_card, True, True, 0)
 
@@ -743,6 +786,16 @@ class PigmintWindow:
         self.gallery_count_label.get_style_context().add_class("pigmint-subtitle")
         gallery_title_box.pack_start(self.gallery_count_label, False, False, 0)
         gallery_header.pack_start(gallery_title_box, False, False, 0)
+
+        self.gallery_search = Gtk.SearchEntry()
+        self.gallery_search.set_placeholder_text("Filter…")
+        self.gallery_search.set_width_chars(13)
+        self.gallery_search.set_max_width_chars(20)
+        self.gallery_search.set_valign(Gtk.Align.CENTER)
+        self.gallery_search.set_tooltip_text("Filter wallpapers by name or folder (Ctrl+F)")
+        _set_accessible_label(self.gallery_search, "Filter wallpapers")
+        self.gallery_search.connect("search-changed", self._on_gallery_search_changed)
+        gallery_header.pack_start(self.gallery_search, False, False, 0)
 
         gallery_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         gallery_actions.set_valign(Gtk.Align.CENTER)
@@ -835,6 +888,7 @@ class PigmintWindow:
             btn = Gtk.Button()
             btn.get_style_context().add_class("flat")
             btn.get_style_context().add_class("pigmint-swatch-pill")
+            btn.set_sensitive(False)
             btn.set_hexpand(True)
             btn.set_tooltip_text(
                 f"{label} (#000000) — Left-click: copy • Right-click: set accent"
@@ -885,7 +939,7 @@ class PigmintWindow:
         # RIGHT SIDEBAR (fixed 340px: tuning card, system targets card)
         # ------------------------------------------------------------------
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        right.set_size_request(340, -1)
+        right.set_size_request(320, -1)
         right.set_hexpand(False)
         right.set_vexpand(True)
         content.pack_start(right, False, False, 0)
@@ -910,10 +964,11 @@ class PigmintWindow:
         self.tuning_help_btn.get_style_context().add_class("pigmint-compact-btn")
         self.tuning_help_btn.set_valign(Gtk.Align.CENTER)
         self.tuning_help_btn.set_tooltip_text("What each palette tuning dial does")
+        _set_accessible_label(self.tuning_help_btn, "Palette tuning help")
         self.tuning_help_btn.connect("clicked", self._on_tuning_help_clicked)
         tuning_actions.pack_start(self.tuning_help_btn, False, False, 0)
 
-        self.reset_tuning_btn = Gtk.Button(label="Reset")
+        self.reset_tuning_btn = Gtk.Button(label="Defaults")
         self.reset_tuning_btn.get_style_context().add_class("pigmint-compact-btn")
         self.reset_tuning_btn.set_valign(Gtk.Align.CENTER)
         self.reset_tuning_btn.set_tooltip_text("Reset all tuning dials to defaults")
@@ -1018,7 +1073,7 @@ class PigmintWindow:
         hue_tip = help_by_name["Hue Shift"]
         grid.attach(_form_label("Hue:", hue_tip), 0, 4, 1, 1)
         init_hue = _clamp_hue_shift(getattr(self.config, "hue_shift", 0.0))
-        self.hue_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -60.0, 60.0, 5.0)
+        self.hue_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -180.0, 180.0, 5.0)
         self.hue_scale.set_draw_value(False)
         self.hue_scale.set_value(init_hue)
         self.hue_scale.set_hexpand(True)
@@ -1151,7 +1206,7 @@ class PigmintWindow:
         self.status_label.set_xalign(0.0)
         self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.status_label.set_single_line_mode(True)
-        self.status_label.set_max_width_chars(24)
+        self.status_label.set_max_width_chars(36)
         self.status_label.set_hexpand(True)
         self.status_label.set_valign(Gtk.Align.CENTER)
         self.status_label.get_style_context().add_class("pigmint-status-label")
@@ -1175,7 +1230,7 @@ class PigmintWindow:
         self.apply_btn.connect("clicked", self._on_apply_clicked)
         bottom_bar.pack_end(self.apply_btn, False, False, 0)
 
-        self.reset_btn = Gtk.Button(label="Reset")
+        self.reset_btn = Gtk.Button(label="Restore…")
         self.reset_btn.get_style_context().add_class("pigmint-secondary-btn")
         self.reset_btn.set_tooltip_text("Restore Linux Mint defaults")
         self.reset_btn.set_valign(Gtk.Align.CENTER)
@@ -1264,6 +1319,7 @@ class PigmintWindow:
                 self.gallery_box,
             ]
             controls.extend(self.target_checks.values())
+            self.watch_switch.set_sensitive(not busy and not self._watch_busy)
             for ctrl in controls:
                 try:
                     ctrl.set_sensitive(not busy)  # type: ignore[attr-defined]
@@ -1369,6 +1425,14 @@ class PigmintWindow:
     def _on_key_press(self, _widget: "Gtk.Widget", event: object) -> bool:
         try:
             state = int(getattr(event, "state", 0))
+            keyval = Gdk.keyval_to_lower(int(getattr(event, "keyval", 0)))
+            if (
+                keyval == Gdk.KEY_Escape
+                and self.gallery_search.has_focus()
+                and self.gallery_search.get_text()
+            ):
+                self.gallery_search.set_text("")
+                return True
             mods = (
                 Gdk.ModifierType.CONTROL_MASK
                 | Gdk.ModifierType.MOD1_MASK
@@ -1376,7 +1440,9 @@ class PigmintWindow:
             )
             if (state & mods) != Gdk.ModifierType.CONTROL_MASK:
                 return False
-            keyval = Gdk.keyval_to_lower(int(getattr(event, "keyval", 0)))
+            if keyval == Gdk.KEY_f:
+                self.gallery_search.grab_focus()
+                return True
             if keyval == Gdk.KEY_o:
                 if not self._busy:
                     self._on_choose_wallpaper(self.choose_btn)
@@ -1407,21 +1473,36 @@ class PigmintWindow:
 
     def _update_gallery_count(self) -> None:
         try:
-            count = len(self._gallery_tiles)
-            self.gallery_count_label.set_text(f"({count})" if count > 0 else "")
+            total = len(self._gallery_tiles)
+            query = self.gallery_search.get_text().strip()
+            if query:
+                visible = sum(
+                    _wallpaper_matches_query(wp, query)
+                    for wp, _tile in self._gallery_tiles
+                )
+                self.gallery_count_label.set_text(f"({visible}/{total})")
+            else:
+                self.gallery_count_label.set_text(f"({total})" if total else "")
         except Exception:
             pass
 
-    def _persist_extra_wallpapers(self, paths: List[Path]) -> None:
+    def _on_gallery_search_changed(self, _entry: "Gtk.SearchEntry") -> None:
+        query = self.gallery_search.get_text().strip()
+        for wp, tile in self._gallery_tiles:
+            tile.set_visible(_wallpaper_matches_query(wp, query))
+        self._update_gallery_count()
+
+    def _persist_extra_wallpapers(self, paths: List[Path]) -> Optional[str]:
+        """Persist added images, returning a user-visible error if saving fails."""
         if not hasattr(self.config, "extra_wallpapers"):
-            return
+            return "This Pigmint version cannot persist extra wallpapers"
         extra = getattr(self.config, "extra_wallpapers", None)
         if not isinstance(extra, list):
             extra = []
             try:
                 setattr(self.config, "extra_wallpapers", extra)
-            except Exception:
-                return
+            except Exception as exc:
+                return str(exc)
         changed = False
         existing_resolved: set[str] = set()
         for item in extra:
@@ -1441,8 +1522,9 @@ class PigmintWindow:
         if changed:
             try:
                 self.config.save(self.paths.config_file)
-            except Exception:
-                pass
+            except Exception as exc:
+                return str(exc)
+        return None
 
     def _populate_gallery(self) -> None:
         self._gallery_tiles.clear()
@@ -1464,13 +1546,15 @@ class PigmintWindow:
     def _add_gallery_tile(self, wp: Path) -> bool:
         if any(_paths_equal(existing, wp) for existing, _tile in self._gallery_tiles):
             return False
-        tile = Gtk.EventBox()
+        tile = Gtk.Button()
+        tile.get_style_context().add_class("flat")
         tile.get_style_context().add_class("pigmint-thumb")
         tile.get_style_context().add_class("pigmint-thumb-tile")
         tile.set_halign(Gtk.Align.START)
         tile.set_valign(Gtk.Align.CENTER)
-        tile.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        tile.connect("button-press-event", self._on_gallery_tile_clicked, wp)
+        tile.set_tooltip_text(f"{wp}\nActivate to preview this wallpaper")
+        _set_accessible_label(tile, f"Wallpaper {wp.name}", str(wp))
+        tile.connect("clicked", self._on_gallery_tile_activated, wp)
 
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         inner.set_halign(Gtk.Align.CENTER)
@@ -1497,6 +1581,7 @@ class PigmintWindow:
         tile.add(inner)
         self.gallery_box.pack_start(tile, False, False, 0)
         tile.show_all()
+        tile.set_visible(_wallpaper_matches_query(wp, self.gallery_search.get_text()))
         self._gallery_tiles.append((wp, tile))
         self._update_gallery_count()
         return True
@@ -1569,7 +1654,7 @@ class PigmintWindow:
             target = path.resolve() if path is not None else None
         except Exception:
             target = path
-        active: Optional[Gtk.EventBox] = None
+        active: Optional[Gtk.Button] = None
         for wp, tile in self._gallery_tiles:
             try:
                 is_active = target is not None and wp.resolve() == target
@@ -2519,43 +2604,59 @@ class PigmintWindow:
             return
         try:
             wallpaper = self.current_wallpaper
-            mode = self._selected_mode()
-            extract_mode = self.extract_combo.get_active_text() or "auto"
-            surface_tint = float(self.tint_scale.get_value())
-            saturation = float(self.sat_scale.get_value())
+            kwargs: Dict[str, Any] = {
+                "mode": self._selected_mode(),
+                "extract_mode": self.extract_combo.get_active_text() or "auto",
+                "surface_tint": float(self.tint_scale.get_value()),
+                "saturation": float(self.sat_scale.get_value()),
+                "accent_override": self._selected_accent_override(),
+            }
             hue_shift = float(self.hue_scale.get_value())
-            accent_override = self._selected_accent_override()
+            if _supports_kwarg(self.engine.extract, "hue_shift"):
+                kwargs["hue_shift"] = hue_shift
         except Exception as exc:
             self._set_status(f"Error: {exc}")
             return
 
         self._extract_gen += 1
-        gen = self._extract_gen
+        request = {
+            "gen": self._extract_gen,
+            "wallpaper": wallpaper,
+            "kwargs": kwargs,
+        }
+        with self._extract_lock:
+            # Keep at most one active extraction and one latest-request-wins pending
+            # request. Continuous slider drags therefore cannot create a thread storm.
+            self._extract_pending = request
+            if self._extract_worker_running:
+                return
+            self._extract_worker_running = True
 
-        def _worker() -> None:
+        threading.Thread(target=self._extract_worker, daemon=True).start()
+
+    def _extract_worker(self) -> None:
+        while True:
+            with self._extract_lock:
+                request = self._extract_pending
+                self._extract_pending = None
+                if request is None:
+                    self._extract_worker_running = False
+                    return
+            gen = int(request["gen"])
             try:
-                kwargs: Dict[str, Any] = {
-                    "mode": mode,
-                    "extract_mode": extract_mode,
-                    "surface_tint": surface_tint,
-                    "saturation": saturation,
-                    "accent_override": accent_override,
-                }
-                if _supports_kwarg(self.engine.extract, "hue_shift"):
-                    kwargs["hue_shift"] = hue_shift
-                pal = self.engine.extract(wallpaper, **kwargs)
+                pal = self.engine.extract(
+                    request["wallpaper"], **request["kwargs"]
+                )
             except Exception as exc:
                 try:
                     GLib.idle_add(self._on_palette_error, gen, str(exc))
                 except Exception:
                     pass
-                return
+                continue
             try:
                 GLib.idle_add(self._on_palette_ready, gen, pal)
             except Exception:
                 pass
-
-        threading.Thread(target=_worker, daemon=True).start()
 
     def _on_palette_ready(self, gen: int, pal: Palette) -> bool:
         if self._destroyed or gen != self._extract_gen:
@@ -2573,6 +2674,22 @@ class PigmintWindow:
         self._set_status(f"Error: {message}")
         return False
 
+    def _clear_palette_preview(self) -> None:
+        self.palette = None
+        for state, (label, _attr) in zip(self._swatch_states, _SWATCH_SPECS):
+            state["hex"] = "#808080"
+            if state["hex_lbl"] is not None:
+                state["hex_lbl"].set_text("—")
+            btn = state.get("btn")
+            if btn is not None:
+                btn.set_sensitive(False)
+                btn.set_tooltip_text(f"{label} — select or apply a wallpaper to generate a palette")
+            state["area"].queue_draw()
+        self.mode_badge.set_text("—")
+        self.body_badge.set_text("Body —")
+        self.accent_badge.set_text("Accent —")
+        self.preview_area.queue_draw()
+
     def _render_swatches(self, pal: Palette) -> None:
         for state, (label, attr) in zip(self._swatch_states, _SWATCH_SPECS):
             color_hex = str(getattr(pal, attr, "#000000"))
@@ -2583,8 +2700,14 @@ class PigmintWindow:
                 state["hex_lbl"].set_text(color_hex)
             btn = state.get("btn")
             if btn is not None:
+                btn.set_sensitive(not self._busy)
                 btn.set_tooltip_text(
                     f"{label} ({color_hex}) — Left-click: copy • Right-click: set accent"
+                )
+                _set_accessible_label(
+                    btn,
+                    f"{label} color {color_hex}",
+                    "Activate to copy. Right-click to use as the custom accent.",
                 )
             state["area"].queue_draw()
 
@@ -2892,9 +3015,10 @@ class PigmintWindow:
         except Exception:
             pass
         state = load_state(self.paths)
+        pal = getattr(report, "palette", None)
         self._param_guard = True
         try:
-            mode = getattr(self.config, "mode", "auto")
+            mode = getattr(pal, "mode", None) or getattr(self.config, "mode", "auto")
             if mode == "dark":
                 self.rb_dark.set_active(True)
             elif mode == "light":
@@ -2902,21 +3026,28 @@ class PigmintWindow:
             else:
                 self.rb_auto.set_active(True)
 
-            extract_mode = getattr(self.config, "extract_mode", "auto")
+            extract_mode = (
+                getattr(pal, "extract_mode", None)
+                or getattr(self.config, "extract_mode", "auto")
+            )
             for idx, em in enumerate(EXTRACT_MODES):
                 if em == extract_mode:
                     self.extract_combo.set_active(idx)
                     break
 
-            tint = float(getattr(self.config, "surface_tint", 0.45))
+            tint = float(
+                getattr(pal, "surface_tint", getattr(self.config, "surface_tint", 0.45))
+            )
             self.tint_scale.set_value(tint)
             self.tint_readout.set_text(f"{int(round(tint * 100))}%")
 
-            sat = float(getattr(self.config, "saturation", 1.0))
+            sat = float(getattr(pal, "saturation", getattr(self.config, "saturation", 1.0)))
             self.sat_scale.set_value(sat)
             self.sat_readout.set_text(f"{sat:.2f}×")
 
-            hue = _clamp_hue_shift(getattr(self.config, "hue_shift", 0.0))
+            hue = _clamp_hue_shift(
+                getattr(pal, "hue_shift", getattr(self.config, "hue_shift", 0.0))
+            )
             self.hue_scale.set_value(hue)
             self.hue_readout.set_text(_format_hue_shift(hue))
 
@@ -2931,12 +3062,14 @@ class PigmintWindow:
             for key, cb in self.target_checks.items():
                 if key in targets:
                     cb.set_active(bool(targets[key]))
-            self._select_icon_base(getattr(self.config, "icon_base", "auto"))
+            self._select_icon_base(
+                state.get("icon_base") or getattr(self.config, "icon_base", "auto")
+            )
             self._update_icon_base_sensitivity()
         finally:
             self._param_guard = False
 
-        wp_raw = getattr(report, "wallpaper", None) or state.get("wallpaper")
+        wp_raw = getattr(pal, "wallpaper", None) or state.get("wallpaper")
         wp_path: Optional[Path] = None
         if wp_raw:
             cand = Path(str(wp_raw))
@@ -2951,7 +3084,6 @@ class PigmintWindow:
                 ).start()
             self._load_wallpaper_preview(wp_path)
 
-        pal = getattr(report, "palette", None)
         if pal is not None:
             self.palette = pal
             self._render_swatches(pal)
@@ -2966,16 +3098,17 @@ class PigmintWindow:
             accent = getattr(pal, "accent", "") if pal is not None else ""
             failed_names, failed_detail = self._failed_target_details(report)
             if bool(getattr(report, "ok", True)) and not failed_names:
+                self._refresh_saved_themes(select_name=name)
                 msg = f"Loaded theme '{name}'"
                 if accent:
                     msg += f" ({accent})"
                 self._set_status(msg)
             else:
+                self._refresh_saved_themes()
                 names = ", ".join(failed_names) if failed_names else "unknown target"
-                self._set_status(
-                    f"Load failed: {names}",
-                    failed_detail or "One or more targets failed",
-                )
+                detail = failed_detail or "One or more targets failed"
+                self._set_status(f"Load failed: {names}", detail)
+                self._show_error_dialog(f"Could not fully load '{name}'", detail)
             self._update_undo_sensitivity()
         except Exception as exc:
             try:
@@ -2988,6 +3121,7 @@ class PigmintWindow:
     def _on_load_theme_error(self, name: str, message: str) -> bool:
         try:
             self._set_busy(False)
+            self._refresh_saved_themes()
             self._set_status(f"Load '{name}' failed: {message}", message)
             self._update_undo_sensitivity()
         except Exception:
@@ -3002,7 +3136,7 @@ class PigmintWindow:
             self._set_status("Saved themes not supported")
             return
         dialog = Gtk.Dialog(
-            title="Save Theme Blueprint",
+            title="Apply & Save Theme Blueprint",
             transient_for=self.window,
             modal=True,
         )
@@ -3014,7 +3148,7 @@ class PigmintWindow:
         box = dialog.get_content_area()
         box.set_spacing(8)
         box.set_border_width(12)
-        prompt = Gtk.Label(label="Enter a name for this saved theme blueprint:")
+        prompt = Gtk.Label(label="Apply this theme system-wide and save it as:")
         prompt.set_xalign(0.0)
         box.pack_start(prompt, False, False, 0)
         entry = Gtk.Entry()
@@ -3037,6 +3171,29 @@ class PigmintWindow:
         if self.current_wallpaper is None:
             self._set_status("Select a wallpaper first")
             return
+        clean_name = "".join(c for c in name if c.isalnum() or c in "-_ ").strip()
+        if clean_name != name:
+            self._set_status(
+                "Theme names may only contain letters, numbers, spaces, hyphens, and underscores"
+            )
+            return
+        if name in self.engine.list_saved_themes():
+            overwrite = Gtk.MessageDialog(
+                transient_for=self.window,
+                modal=True,
+                message_type=Gtk.MessageType.QUESTION,
+                buttons=Gtk.ButtonsType.OK_CANCEL,
+                text=f"Overwrite saved theme '{name}'?",
+            )
+            overwrite.format_secondary_text(
+                "The existing blueprint will be replaced after the theme applies successfully."
+            )
+            try:
+                overwrite_response = overwrite.run()
+            finally:
+                overwrite.destroy()
+            if overwrite_response != Gtk.ResponseType.OK:
+                return
 
         hue_shift, selected_base, config_error = self._collect_and_save_config()
         wp = self.current_wallpaper
@@ -3242,10 +3399,9 @@ class PigmintWindow:
                 self._set_status(f"Imported Omarchy theme in {elapsed_sec:.1f}s")
             else:
                 names = ", ".join(failed_names) if failed_names else "unknown target"
-                self._set_status(
-                    f"Import failed: {names}",
-                    failed_detail or "One or more targets failed",
-                )
+                detail = failed_detail or "One or more targets failed"
+                self._set_status(f"Import failed: {names}", detail)
+                self._show_error_dialog("Could not fully import the Omarchy theme", detail)
             self._update_undo_sensitivity()
         except Exception as exc:
             try:
@@ -3302,10 +3458,16 @@ class PigmintWindow:
             )
         finally:
             dialog.destroy()
-        chosen = [Path(f) for f in filenames if f and Path(f).is_file()]
+        chosen = [
+            Path(f)
+            for f in filenames
+            if f and Path(f).is_file() and Path(f).suffix.lower() in _WALLPAPER_EXTS
+        ]
         if not chosen:
+            if filenames:
+                self._set_status("Choose PNG, JPEG, or WebP wallpaper images")
             return
-        self._persist_extra_wallpapers(chosen)
+        persist_error = self._persist_extra_wallpapers(chosen)
         added_paths: List[Path] = []
         for wp in chosen:
             if self._add_gallery_tile(wp):
@@ -3317,7 +3479,13 @@ class PigmintWindow:
                 daemon=True,
             ).start()
         self._select_wallpaper(chosen[0])
-        self._set_status(f"Added {len(chosen)} wallpaper(s)")
+        if persist_error:
+            self._set_status(
+                f"Added {len(chosen)} wallpaper(s), but could not save the gallery",
+                persist_error,
+            )
+        else:
+            self._set_status(f"Added {len(chosen)} wallpaper(s)")
 
     def _on_add_folder_clicked(self, _btn: "Gtk.Button") -> None:
         if self._busy:
@@ -3343,6 +3511,7 @@ class PigmintWindow:
         folder = Path(filename)
         if not folder.is_dir():
             return
+        config_error: Optional[str] = None
         if hasattr(self.config, "wallpaper_dirs"):
             dirs = getattr(self.config, "wallpaper_dirs", None)
             if not isinstance(dirs, list):
@@ -3366,8 +3535,8 @@ class PigmintWindow:
                     dirs.append(resolved_folder)
                     try:
                         self.config.save(self.paths.config_file)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        config_error = str(exc)
         found_images: List[Path] = []
         for root, _, files in os.walk(folder):
             for fname in sorted(files):
@@ -3386,9 +3555,11 @@ class PigmintWindow:
             ).start()
             if self.current_wallpaper is None:
                 self._select_wallpaper(new_paths[0])
-        self._set_status(
-            f"Added folder '{folder.name}' ({len(new_paths)} new wallpaper(s))"
-        )
+        message = f"Added folder '{folder.name}' ({len(new_paths)} new wallpaper(s))"
+        if config_error:
+            self._set_status(f"{message}, but could not save the folder", config_error)
+        else:
+            self._set_status(message)
 
     def _on_choose_wallpaper(self, _btn: "Gtk.Button") -> None:
         dialog = Gtk.FileChooserDialog(
@@ -3411,39 +3582,48 @@ class PigmintWindow:
         finally:
             dialog.destroy()
         if chosen is not None:
+            if not chosen.is_file() or chosen.suffix.lower() not in _WALLPAPER_EXTS:
+                self._set_status("Choose a PNG, JPEG, or WebP wallpaper image")
+                return
+            persist_error: Optional[str] = None
             if self._add_gallery_tile(chosen):
-                self._persist_extra_wallpapers([chosen])
+                persist_error = self._persist_extra_wallpapers([chosen])
                 threading.Thread(
                     target=self._load_gallery_thumbnails,
                     args=([chosen],),
                     daemon=True,
                 ).start()
             self._select_wallpaper(chosen)
+            if persist_error:
+                self._set_status(
+                    "Wallpaper selected, but could not save it to the gallery",
+                    persist_error,
+                )
 
-    def _on_gallery_tile_clicked(
-        self, _widget: "Gtk.EventBox", event: object, wp: Path
-    ) -> bool:
-        try:
-            if (
-                getattr(event, "type", None) == Gdk.EventType.BUTTON_PRESS
-                and getattr(event, "button", 0) == 1
-            ):
-                self._select_wallpaper(wp)
-                return True
-        except Exception:
-            return False
-        return False
-
-    def _on_gallery_selected(self, _flow: "Gtk.FlowBox", child: "Gtk.FlowBoxChild") -> None:
-        inner = child.get_child()
-        wp = getattr(inner, "_pigmint_path", None)
-        if isinstance(wp, Path):
+    def _on_gallery_tile_activated(self, _widget: "Gtk.Button", wp: Path) -> None:
+        if not self._busy:
             self._select_wallpaper(wp)
 
     def _on_param_changed(self, _widget: object, *_args: object) -> None:
         if self._param_guard:
             return
         self._schedule_recompute()
+
+    def _show_error_dialog(self, title: str, detail: str) -> None:
+        if self._destroyed or not detail:
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.CLOSE,
+            text=title,
+        )
+        dialog.format_secondary_text(detail)
+        try:
+            dialog.run()
+        finally:
+            dialog.destroy()
 
     def _failed_target_details(self, report: object) -> Tuple[List[str], str]:
         names: List[str] = []
@@ -3550,6 +3730,7 @@ class PigmintWindow:
                 if config_error:
                     tooltip += f"\nConfig save failed: {config_error}"
                 self._set_status(f"Apply failed: {names}", tooltip)
+                self._show_error_dialog("Pigmint could not apply every target", tooltip)
             self._update_undo_sensitivity()
         except Exception as exc:
             try:
@@ -3568,6 +3749,7 @@ class PigmintWindow:
             if config_error:
                 tooltip = f"{message}\nConfig save failed: {config_error}"
             self._set_status(f"Apply failed: {message}", tooltip)
+            self._show_error_dialog("Pigmint could not apply the theme", tooltip)
             self._update_undo_sensitivity()
         except Exception as exc:
             try:
@@ -3597,6 +3779,7 @@ class PigmintWindow:
             if report is None:
                 self._set_status("Nothing to undo")
             else:
+                self._sync_controls_from_state(report)
                 pal = getattr(report, "palette", None)
                 accent = getattr(pal, "accent", "") if pal is not None else ""
                 theme_name = getattr(report, "theme_name", "previous theme")
@@ -3675,6 +3858,19 @@ class PigmintWindow:
                     detail,
                 )
             else:
+                self._clear_palette_preview()
+                state = load_state(self.paths)
+                restored_wp = state.get("reset_wallpaper")
+                if isinstance(restored_wp, str) and Path(restored_wp).is_file():
+                    self._load_wallpaper_preview(Path(restored_wp))
+                    self._recompute_palette()
+                else:
+                    self.current_wallpaper = None
+                    self._preview_pixbuf = None
+                    self.path_label.set_text("No wallpaper selected")
+                    self.path_label.set_tooltip_text(None)
+                    self._update_active_tile(None)
+                    self.preview_area.queue_draw()
                 self._set_status(
                     f"Reset complete ({len(restored)} settings restored)"
                 )
@@ -3697,68 +3893,98 @@ class PigmintWindow:
         return False
 
     def _on_watch_toggled(self, switch: "Gtk.Switch", _pspec: object) -> None:
-        if self._watch_guard:
+        if self._watch_guard or self._watch_busy:
             return
-        if switch.get_active():
-            if callable(_set_watcher_autostart):
-                try:
-                    _set_watcher_autostart(self.paths, True)
-                except Exception:
-                    pass
-            started = False
-            if callable(_start_watcher_background):
-                try:
-                    proc = _start_watcher_background(self.paths)
-                    if isinstance(proc, subprocess.Popen):
-                        self._watch_proc = proc
-                    started = True
-                except Exception:
+        desired = bool(switch.get_active())
+        self._watch_busy = True
+        switch.set_sensitive(False)
+        self._set_status("Starting auto-watch…" if desired else "Stopping auto-watch…")
+
+        def _worker() -> None:
+            error: Optional[str] = None
+            try:
+                if desired:
+                    if callable(_set_watcher_autostart):
+                        _set_watcher_autostart(self.paths, True)
                     started = False
-            if not started and not is_watcher_running(self.paths):
-                try:
-                    self._watch_proc = subprocess.Popen(
-                        [sys.executable, "-m", "pigmint", "watch"],
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
-                except Exception as exc:
-                    self._set_status(f"Could not start auto-watch: {exc}")
-                    return
-            self._set_status(
-                "Auto-watch active — listens for desktop wallpaper changes"
-            )
+                    if callable(_start_watcher_background):
+                        result = _start_watcher_background(self.paths)
+                        if isinstance(result, subprocess.Popen):
+                            self._watch_proc = result
+                            started = result.poll() is None
+                        else:
+                            started = bool(result)
+                    else:
+                        self._watch_proc = subprocess.Popen(
+                            [sys.executable, "-m", "pigmint", "watch"],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True,
+                        )
+                        started = True
+                    if not started and not is_watcher_running(self.paths):
+                        raise RuntimeError("the watcher process did not start")
+                else:
+                    if callable(_set_watcher_autostart):
+                        _set_watcher_autostart(self.paths, False)
+                    if self._watch_proc is not None and self._watch_proc.poll() is None:
+                        self._watch_proc.terminate()
+                    self._watch_proc = None
+                    if callable(_stop_watcher):
+                        _stop_watcher(self.paths)
+                    if is_watcher_running(self.paths):
+                        raise RuntimeError("the external watcher is still running")
+            except Exception as exc:
+                error = str(exc)
+                if callable(_set_watcher_autostart):
+                    try:
+                        _set_watcher_autostart(self.paths, not desired)
+                    except Exception:
+                        pass
+            GLib.idle_add(self._on_watch_toggle_done, switch, desired, error)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_watch_toggle_done(
+        self,
+        switch: "Gtk.Switch",
+        desired: bool,
+        error: Optional[str],
+    ) -> bool:
+        self._watch_busy = False
+        if self._destroyed:
+            return False
+        switch.set_sensitive(not self._busy)
+        if error is not None:
+            self._watch_guard = True
+            try:
+                switch.set_active(not desired)
+            finally:
+                self._watch_guard = False
+            action = "start" if desired else "stop"
+            self._set_status(f"Could not {action} auto-watch: {error}", error)
+        elif desired:
+            self._external_watcher = True
+            self._set_status("Auto-watch active — listens for desktop wallpaper changes")
         else:
-            if callable(_set_watcher_autostart):
-                try:
-                    _set_watcher_autostart(self.paths, False)
-                except Exception:
-                    pass
-            if self._watch_proc is not None and self._watch_proc.poll() is None:
-                try:
-                    self._watch_proc.terminate()
-                except Exception:
-                    pass
-                self._watch_proc = None
-            if callable(_stop_watcher):
-                try:
-                    _stop_watcher(self.paths)
-                except Exception:
-                    pass
-            if is_watcher_running(self.paths):
-                self._watch_guard = True
-                try:
-                    switch.set_active(True)
-                finally:
-                    self._watch_guard = False
-                self._set_status("Could not stop external watcher")
-            else:
-                self._set_status("Auto-watch stopped")
+            self._external_watcher = False
+            self._set_status("Auto-watch stopped")
+        return False
+
+    def _on_delete_event(self, _widget: object, _event: object) -> bool:
+        if self._busy or self._watch_busy:
+            self._set_status(
+                "Please wait for the current operation to finish before closing Pigmint"
+            )
+            return True
+        return False
 
     def _on_destroy(self, _widget: object) -> None:
         self._destroyed = True
         self._extract_gen += 1
+        with self._extract_lock:
+            self._extract_pending = None
         self._cancel_recompute_timer()
         try:
             Gtk.main_quit()

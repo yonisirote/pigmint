@@ -337,10 +337,6 @@ class PigmintEngine:
                     skipped=True,
                 )
 
-        if not dry_run:
-            self.paths.ensure_dirs()
-            self._capture_backup_if_needed()
-
         gen = next_generation(state)
         slot = str(gen)
         icon_slot = str(gen)
@@ -364,7 +360,35 @@ class PigmintEngine:
             system_icons_dir=self.system_icons_dir,
         )
 
+        only_set = set(only_targets) if only_targets is not None else None
+        skip_set = set(skip_targets) if skip_targets else set()
+        enabled_targets: List[str] = []
+        for tname in TARGET_ORDER:
+            if only_set is not None and tname not in only_set:
+                continue
+            if tname in skip_set:
+                continue
+            if only_set is None and not self.config.targets.get(tname, True):
+                continue
+            enabled_targets.append(tname)
+        if not enabled_targets:
+            return ApplyReport(
+                palette=palette,
+                theme_name=ctx.theme_name,
+                icon_theme_name=ctx.icon_theme_name,
+                results=[
+                    TargetResult(
+                        name="targets",
+                        status="failed",
+                        message="No targets enabled; enable a target or adjust --only/--skip",
+                    )
+                ],
+                dry_run=dry_run,
+            )
+
         if not dry_run:
+            self.paths.ensure_dirs()
+            self._capture_backup_if_needed()
             atomic_write_text(
                 self.paths.current_dir / "colors.toml",
                 render_named_template("colors.toml.tpl", palette, self.paths.user_templates_dir),
@@ -375,19 +399,6 @@ class PigmintEngine:
                 self.paths.current_dir / "palette.json",
                 json.dumps(palette_data, indent=2) + "\n",
             )
-
-        only_set = set(only_targets) if only_targets else None
-        skip_set = set(skip_targets) if skip_targets else set()
-
-        enabled_targets: List[str] = []
-        for tname in TARGET_ORDER:
-            if only_set is not None and tname not in only_set:
-                continue
-            if tname in skip_set:
-                continue
-            if only_set is None and not self.config.targets.get(tname, True):
-                continue
-            enabled_targets.append(tname)
 
         # Run targets concurrently (with gsettings serialized cleanly inside _SynchronizedSettingsBackend)
         results_map: Dict[str, TargetResult] = {}
@@ -412,6 +423,12 @@ class PigmintEngine:
             now = datetime.now(timezone.utc).isoformat()
             next_state = dict(state)
             next_state["generation"] = gen
+            next_state["last_apply_ok"] = all_ok
+            next_state["last_attempt_at"] = now
+            next_state["last_attempt_wallpaper"] = palette.wallpaper
+            next_state["failed_targets"] = [
+                result.name for result in ordered_results if result.status == "failed"
+            ]
             if "cinnamon_gtk" in results_map and results_map["cinnamon_gtk"].status == "applied":
                 next_state["active_slot"] = slot
                 next_state["active_theme_name"] = ctx.theme_name
@@ -432,6 +449,7 @@ class PigmintEngine:
                         "hue_shift": float(getattr(palette, "hue_shift", 0.0)),
                         "accent": palette.accent,
                         "accent_override": accent_override,
+                        "icon_base": effective_config.icon_base,
                         "applied_at": now,
                     }
                 )
@@ -448,6 +466,7 @@ class PigmintEngine:
                         "hue_shift": float(getattr(palette, "hue_shift", 0.0)),
                         "accent": palette.accent,
                         "accent_override": accent_override,
+                        "icon_base": effective_config.icon_base,
                         "applied_at": now,
                     },
                 )
@@ -666,11 +685,38 @@ class PigmintEngine:
                         for entry in base_dir.iterdir():
                             if entry.is_dir() and not entry.is_symlink() and pattern.match(entry.name):
                                 shutil.rmtree(entry, ignore_errors=True)
+                if self.paths.current_dir.is_dir() and not self.paths.current_dir.is_symlink():
+                    for item in self.paths.current_dir.iterdir():
+                        try:
+                            if item.is_dir() and not item.is_symlink():
+                                shutil.rmtree(item)
+                            else:
+                                item.unlink()
+                            cleaned_files.append(str(item))
+                        except OSError:
+                            pass
                 clear_backup(self.paths)
-                state["active_theme_name"] = None
-                state["active_icon_theme_name"] = None
-                state["wallpaper"] = None
-                state["wallpaper_mtime_ns"] = None
+                state.update(
+                    {
+                        "active_theme_name": None,
+                        "active_icon_theme_name": None,
+                        "wallpaper": None,
+                        "wallpaper_mtime_ns": None,
+                        "mode": None,
+                        "extract_mode": None,
+                        "surface_tint": None,
+                        "saturation": None,
+                        "hue_shift": None,
+                        "accent": None,
+                        "accent_override": None,
+                        "icon_base": None,
+                        "applied_at": None,
+                        "last_apply_ok": None,
+                        "last_attempt_at": None,
+                        "last_attempt_wallpaper": None,
+                        "failed_targets": [],
+                    }
+                )
                 save_state(self.paths, state)
 
         return {
@@ -680,34 +726,50 @@ class PigmintEngine:
         }
 
     def undo(self) -> Optional[ApplyReport]:
-        """Revert to the previous history entry, if available, without discarding history on failure."""
-        history = load_history(self.paths)
-        if len(history) < 2:
-            return None
-        prev = history[1]
-        wp = prev.get("wallpaper")
-        if not wp or not Path(str(wp)).is_file():
-            return None
-        report = self.apply(
-            wallpaper=str(wp),
-            mode=str(prev.get("mode", "auto")),
-            extract_mode=str(prev.get("extract_mode", "auto")),
-            surface_tint=float(prev.get("surface_tint", 0.45)),
-            saturation=float(prev.get("saturation", 1.0)),
-            accent_override=prev.get("accent_override") if isinstance(prev.get("accent_override"), str) else None,
-            record_history=False,
-        )
-        if report.ok:
-            pop_previous_history(self.paths)
-        return report
+        """Revert history and state atomically so concurrent applies cannot be discarded."""
+        with acquire_lock(self.paths):
+            history = load_history(self.paths)
+            if len(history) < 2:
+                return None
+            prev = history[1]
+            wp = prev.get("wallpaper")
+            if not wp or not Path(str(wp)).is_file():
+                return None
+            accent_override = prev.get("accent_override")
+            icon_base = prev.get("icon_base")
+            palette = self.extract(
+                wallpaper=str(wp),
+                mode=str(prev.get("mode", "auto")),
+                extract_mode=str(prev.get("extract_mode", "auto")),
+                surface_tint=float(prev.get("surface_tint", 0.45)),
+                saturation=float(prev.get("saturation", 1.0)),
+                hue_shift=float(prev.get("hue_shift", 0.0)),
+                accent_override=accent_override if isinstance(accent_override, str) else None,
+            )
+            report = self._apply_palette_locked(
+                palette=palette,
+                accent_override=accent_override if isinstance(accent_override, str) else None,
+                icon_base=icon_base if isinstance(icon_base, str) else None,
+                record_history=False,
+            )
+            if report.ok:
+                pop_previous_history(self.paths)
+            return report
 
     def save_theme(self, name: str) -> Path:
         """Save the active generated palette & rendered files under ~/.config/pigmint/themes/<name>/."""
         clean = "".join(c for c in name if c.isalnum() or c in "-_ ").strip()
-        if not clean:
-            raise ValueError(f"Invalid theme name: {name!r}")
+        if not clean or clean != name or "/" in name or "\\" in name or ".." in name:
+            raise ValueError(
+                f"Invalid theme name: {name!r}; use letters, numbers, spaces, '-' or '_'"
+            )
         dest = self.paths.saved_themes_dir / clean
-        if not (self.paths.current_dir / "colors.toml").is_file():
+        state = load_state(self.paths)
+        if state.get("last_apply_ok") is False:
+            raise RuntimeError(
+                "The last apply did not complete successfully; re-apply a theme before saving it"
+            )
+        if not state.get("applied_at") or not (self.paths.current_dir / "colors.toml").is_file():
             raise RuntimeError("No active Pigmint theme to save. Run `pigmint apply <wallpaper>` first.")
         dest.mkdir(parents=True, exist_ok=True)
         for item in self.paths.current_dir.iterdir():
@@ -730,7 +792,7 @@ class PigmintEngine:
             if isinstance(pal_data, dict):
                 state = load_state(self.paths)
                 changed = False
-                for key in ("accent_override", "hue_shift"):
+                for key in ("accent_override", "hue_shift", "icon_base"):
                     if key in state:
                         pal_data[key] = state[key]
                         changed = True
@@ -776,6 +838,8 @@ class PigmintEngine:
         if raw_hue_shift is None:
             raw_hue_shift = getattr(pal, "hue_shift", 0.0)
         hue_shift = float(raw_hue_shift)
+        raw_icon_base = meta.get("icon_base")
+        icon_base = raw_icon_base if isinstance(raw_icon_base, str) and raw_icon_base else None
         return self.apply(
             wallpaper=str(wallpaper),
             mode=pal.mode,
@@ -784,6 +848,7 @@ class PigmintEngine:
             saturation=float(saturation),
             accent_override=accent_override,
             hue_shift=hue_shift,
+            icon_base=icon_base,
             set_wallpaper=True,
         )
 
@@ -821,6 +886,12 @@ class PigmintEngine:
             raise FileNotFoundError(f"colors.toml not found in Omarchy theme: {src}")
 
         palette = Palette.from_colors_toml(toml_path.read_text(encoding="utf-8"))
+        if palette.wallpaper and theme_dir is not None:
+            wallpaper_path = Path(palette.wallpaper).expanduser()
+            if not wallpaper_path.is_absolute():
+                wallpaper_path = theme_dir / wallpaper_path
+            if wallpaper_path.is_file():
+                palette.wallpaper = str(wallpaper_path.resolve())
         has_valid_wp = bool(palette.wallpaper and Path(palette.wallpaper).expanduser().is_file())
         if not has_valid_wp and theme_dir is not None:
             bg_dir = theme_dir / "backgrounds"
@@ -889,38 +960,49 @@ class PigmintEngine:
                     candidates.append(resolved)
         candidates.sort(key=lambda p: str(p))
         if not candidates:
-            raise FileNotFoundError("No wallpapers found in Pictures/Wallpapers, Pictures, or /usr/share/backgrounds")
+            locations = [str(path) for path in search_dirs]
+            raise FileNotFoundError(
+                "No wallpapers found. Add images to your configured wallpaper folders "
+                f"or extra wallpaper list (searched: {', '.join(locations)})"
+            )
 
-        state = load_state(self.paths)
-        raw_cur = state.get("wallpaper")
-        cur_resolved: Optional[Path] = None
-        if isinstance(raw_cur, str) and raw_cur:
-            try:
-                cur_resolved = Path(raw_cur).expanduser().resolve()
-            except OSError:
-                cur_resolved = None
+        # Selection and application share one lock scope. Otherwise two concurrent
+        # `next` calls can both read the same current wallpaper and choose the same next.
+        with acquire_lock(self.paths):
+            state = load_state(self.paths)
+            raw_cur = state.get("wallpaper")
+            cur_resolved: Optional[Path] = None
+            if isinstance(raw_cur, str) and raw_cur:
+                try:
+                    cur_resolved = Path(raw_cur).expanduser().resolve()
+                except OSError:
+                    cur_resolved = None
 
-        if random_pick:
-            pool = [p for p in candidates if p != cur_resolved] if len(candidates) >= 2 else candidates
-            chosen = random.choice(pool)
-        else:
-            if cur_resolved is not None and cur_resolved in candidates:
-                idx = candidates.index(cur_resolved)
-                chosen = candidates[(idx + 1) % len(candidates)]
+            if random_pick:
+                pool = [p for p in candidates if p != cur_resolved] if len(candidates) >= 2 else candidates
+                chosen = random.choice(pool)
             else:
-                chosen = candidates[0]
+                if cur_resolved is not None and cur_resolved in candidates:
+                    idx = candidates.index(cur_resolved)
+                    chosen = candidates[(idx + 1) % len(candidates)]
+                else:
+                    chosen = candidates[0]
 
-        return self.apply(
-            wallpaper=chosen,
-            mode=mode,
-            extract_mode=extract_mode,
-            surface_tint=surface_tint,
-            saturation=saturation,
-            hue_shift=hue_shift,
-            accent_override=accent_override,
-            icon_base=icon_base,
-            dry_run=dry_run,
-        )
+            palette = self.extract(
+                wallpaper=chosen,
+                mode=mode,
+                extract_mode=extract_mode,
+                surface_tint=surface_tint,
+                saturation=saturation,
+                hue_shift=hue_shift,
+                accent_override=accent_override,
+            )
+            return self._apply_palette_locked(
+                palette=palette,
+                accent_override=accent_override,
+                icon_base=icon_base,
+                dry_run=dry_run,
+            )
 
     def list_saved_themes(self) -> List[str]:
         if not self.paths.saved_themes_dir.is_dir():

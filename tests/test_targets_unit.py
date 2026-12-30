@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 from pathlib import Path
@@ -696,6 +697,7 @@ def test_save_and_load_theme_preserves_all_params_and_restores_wallpaper(
             surface_tint=0.7,
             saturation=1.2,
             accent_override=accent_override,
+            icon_base="Mint-X",
             only_targets=("wallpaper", "cinnamon_gtk"),
         )
         assert rep_orig.ok
@@ -712,6 +714,7 @@ def test_save_and_load_theme_preserves_all_params_and_restores_wallpaper(
         saved_meta = json.loads((saved_dir / "palette.json").read_text(encoding="utf-8"))
         assert saved_meta["hue_shift"] == pytest.approx(25.0)
         assert saved_meta["accent_override"] == accent_override
+        assert saved_meta["icon_base"] == "Mint-X"
         assert saved_meta["surface_tint"] == pytest.approx(0.7)
         assert saved_meta["saturation"] == pytest.approx(1.2)
         assert Path(saved_meta["wallpaper"]).resolve() == sunset
@@ -742,6 +745,7 @@ def test_save_and_load_theme_preserves_all_params_and_restores_wallpaper(
         assert loaded_state["surface_tint"] == pytest.approx(0.7)
         assert loaded_state["saturation"] == pytest.approx(1.2)
         assert loaded_state["accent_override"] == accent_override
+        assert loaded_state["icon_base"] == "Mint-X"
         assert Path(loaded_state["wallpaper"]).resolve() == sunset
 
 
@@ -819,9 +823,23 @@ def test_watcher_returns_exit_code_1_on_unexpected_gsettings_eof(
 
     monkeypatch.setattr("pigmint.watcher.subprocess.Popen", fake_popen)
 
-    rc = watcher.run()
-    assert rc == 1
-    assert popen_kwargs.get("stderr") is None
+    previous_int = signal.getsignal(signal.SIGINT)
+    previous_term = signal.getsignal(signal.SIGTERM)
+
+    def sentinel_handler(_signum, _frame):
+        return None
+
+    signal.signal(signal.SIGINT, sentinel_handler)
+    signal.signal(signal.SIGTERM, sentinel_handler)
+    try:
+        rc = watcher.run()
+        assert rc == 1
+        assert popen_kwargs.get("stderr") is None
+        assert signal.getsignal(signal.SIGINT) is sentinel_handler
+        assert signal.getsignal(signal.SIGTERM) is sentinel_handler
+    finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous_term)
 
 
 def test_gnome_terminal_uses_single_dconf_load_batch(

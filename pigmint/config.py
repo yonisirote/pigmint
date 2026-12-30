@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +28,16 @@ DEFAULT_TARGETS: Dict[str, bool] = {
     "t3code": True,
     "apps": True,
 }
+
+
+def _clamp_finite(value: object, default: float, low: float, high: float) -> float:
+    try:
+        numeric = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(numeric):
+        return default
+    return max(low, min(high, numeric))
 
 
 def _parse_bool(value: object, default: bool = False) -> bool:
@@ -81,10 +92,14 @@ class PigmintConfig:
         self.icon_base = cleaned_icon_base or "auto"
         if self.extract_mode not in EXTRACT_MODES:
             self.extract_mode = "auto"
-        self.surface_tint = max(0.0, min(1.0, float(self.surface_tint)))
-        self.saturation = max(0.2, min(1.8, float(self.saturation)))
-        self.hue_shift = max(-180.0, min(180.0, float(self.hue_shift)))
-        self.watch_debounce_ms = max(100, min(10000, int(self.watch_debounce_ms)))
+        self.surface_tint = _clamp_finite(self.surface_tint, 0.45, 0.0, 1.0)
+        self.saturation = _clamp_finite(self.saturation, 1.0, 0.2, 1.8)
+        self.hue_shift = _clamp_finite(self.hue_shift, 0.0, -180.0, 180.0)
+        try:
+            debounce = int(self.watch_debounce_ms)
+        except (TypeError, ValueError, OverflowError):
+            debounce = 400
+        self.watch_debounce_ms = max(100, min(10000, debounce))
         self.osc_broadcast = _parse_bool(self.osc_broadcast, False)
         self.wallpaper_dirs = _clean_str_list(self.wallpaper_dirs)
         self.extra_wallpapers = _clean_str_list(self.extra_wallpapers)
@@ -146,12 +161,12 @@ class PigmintConfig:
                 surface_tint=float(raw.get("surface_tint", 0.45)),
                 saturation=float(raw.get("saturation", 1.0)),
                 hue_shift=float(raw.get("hue_shift", 0.0)),
-                watch_debounce_ms=int(raw.get("watch_debounce_ms", 400)),
+                watch_debounce_ms=raw.get("watch_debounce_ms", 400),  # type: ignore[arg-type]
                 osc_broadcast=_parse_bool(raw.get("osc_broadcast", False), False),
                 wallpaper_dirs=_clean_str_list(raw.get("wallpaper_dirs")),
                 extra_wallpapers=_clean_str_list(raw.get("extra_wallpapers")),
                 targets=targets,
             ).validate()
-        except (tomllib.TOMLDecodeError, OSError, ValueError, TypeError) as exc:
+        except (tomllib.TOMLDecodeError, OSError, ValueError, TypeError, OverflowError) as exc:
             print(f"Warning: ignoring invalid config {path}: {exc}", file=sys.stderr)
             return cls().validate()

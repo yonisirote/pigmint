@@ -120,7 +120,7 @@ def _read_json(path: Path, default: Any) -> Any:
         return default
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, UnicodeError, OSError):
         return default
 
 
@@ -142,21 +142,24 @@ def _write_json(path: Path, data: Any) -> None:
 
 
 def load_state(paths: PigmintPaths) -> Dict[str, Any]:
-    """Load persistent runtime state (active generation, last wallpaper, etc.)."""
-    return _read_json(
-        paths.state_file,
-        {
-            "generation": 0,
-            "active_slot": "B",
-            "active_theme_name": None,
-            "active_icon_theme_name": None,
-            "wallpaper": None,
-            "mode": None,
-            "extract_mode": None,
-            "accent": None,
-            "applied_at": None,
-        },
-    )
+    """Load runtime state, recovering cleanly from malformed or incomplete JSON."""
+    defaults: Dict[str, Any] = {
+        "generation": 0,
+        "active_slot": "B",
+        "active_theme_name": None,
+        "active_icon_theme_name": None,
+        "wallpaper": None,
+        "mode": None,
+        "extract_mode": None,
+        "accent": None,
+        "applied_at": None,
+        "last_apply_ok": None,
+        "failed_targets": [],
+    }
+    data = _read_json(paths.state_file, {})
+    if isinstance(data, dict):
+        defaults.update(data)
+    return defaults
 
 
 def save_state(paths: PigmintPaths, state: Dict[str, Any]) -> None:
@@ -193,7 +196,9 @@ def clear_backup(paths: PigmintPaths) -> None:
 
 def load_history(paths: PigmintPaths) -> List[Dict[str, Any]]:
     data = _read_json(paths.history_file, [])
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        return []
+    return [entry for entry in data if isinstance(entry, dict)]
 
 
 def push_history(paths: PigmintPaths, entry: Dict[str, Any], max_entries: int = 25) -> None:

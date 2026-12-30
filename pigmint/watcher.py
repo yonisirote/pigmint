@@ -435,6 +435,8 @@ class WallpaperWatcher:
             if proc.poll() is None:
                 proc.terminate()
 
+        previous_sigint = signal.getsignal(signal.SIGINT)
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGINT, _on_signal)
         signal.signal(signal.SIGTERM, _on_signal)
 
@@ -471,6 +473,8 @@ class WallpaperWatcher:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
             finally:
                 lock_fh.close()
+            signal.signal(signal.SIGINT, previous_sigint)
+            signal.signal(signal.SIGTERM, previous_sigterm)
         if unexpected_exit:
             code = proc.poll()
             print(

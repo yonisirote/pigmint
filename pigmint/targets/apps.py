@@ -919,7 +919,11 @@ def run_user_hooks(ctx: TargetContext) -> int:
         }
     )
     hooks_ran = 0
-    for hook in sorted(ctx.paths.hooks_dir.iterdir()):
+    try:
+        hooks = sorted(ctx.paths.hooks_dir.iterdir())
+    except OSError:
+        return 0
+    for hook in hooks:
         if hook.is_file() and os.access(hook, os.X_OK):
             try:
                 subprocess.run([str(hook)], env=hook_env, timeout=15, check=False)
