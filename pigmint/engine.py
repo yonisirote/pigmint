@@ -31,6 +31,11 @@ from pigmint.state import (
     save_backup,
     save_state,
 )
+from pigmint.targets.antigravity import (
+    apply_antigravity,
+    cleanup_antigravity,
+    snapshot_antigravity,
+)
 from pigmint.targets.apps import (
     apply_apps,
     apply_vscode,
@@ -101,6 +106,7 @@ TARGET_ORDER: Tuple[str, ...] = (
     "chromium",
     "vscode",
     "t3code",
+    "antigravity",
     "apps",
 )
 
@@ -188,6 +194,7 @@ _TARGET_FUNCS: Dict[str, Callable[[TargetContext], TargetResult]] = {
     "chromium": apply_chromium,
     "vscode": apply_vscode,
     "t3code": apply_t3code,
+    "antigravity": apply_antigravity,
     "apps": apply_apps,
 }
 
@@ -302,6 +309,7 @@ class PigmintEngine:
                 "gnome_terminal": gt_snapshot,
                 "vscode": snapshot_vscode_themes(self.paths),
                 "t3code": snapshot_t3code(self.paths),
+                "antigravity": snapshot_antigravity(self.paths),
                 "gtk_settings": snapshot_gtk_settings(self.paths),
                 "chromium": snapshot_chromium_preferences(self.paths),
                 "apps": snapshot_apps(self.paths),
@@ -648,6 +656,12 @@ class PigmintEngine:
                 cleanup_t3code(
                     self.paths,
                     backup.get("t3code") if isinstance(backup, dict) else None,
+                )
+            )
+            cleaned_files.extend(
+                cleanup_antigravity(
+                    self.paths,
+                    backup.get("antigravity") if isinstance(backup, dict) else None,
                 )
             )
             cleaned_files.extend(cleanup_firefox(self.paths.home))

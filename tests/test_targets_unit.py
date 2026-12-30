@@ -2291,3 +2291,114 @@ def test_config_wallpaper_dirs_and_extra_wallpapers_roundtrip_and_cycle(
     rep3 = engine.cycle_wallpaper()
     assert rep3.ok
     assert Path(rep3.palette.wallpaper).resolve() == picked1
+
+
+def test_antigravity_target_app_plugin_cli_and_reset(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import shutil
+
+    from pigmint.oklab import contrast_ratio
+
+    monkeypatch.delenv("PIGMINT_ANTIGRAVITY_GEMINI_DIR", raising=False)
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    # 1. Not detected: renders current/antigravity-theme.json cleanly without creating ~/.gemini
+    rep_missing = engine.apply(sample_wallpapers["sunset_cyber"], only_targets=("antigravity",))
+    assert rep_missing.ok
+    assert "not detected" in rep_missing.results[0].message.lower()
+    rendered_file = isolated_paths.current_dir / "antigravity-theme.json"
+    assert rendered_file.is_file()
+    rendered_data = json.loads(rendered_file.read_text(encoding="utf-8"))
+    assert rendered_data["label"] == "Pigmint"
+    assert rendered_data["mode"] == "dark"
+    assert not (isolated_paths.home / ".gemini").exists()
+
+    # Clear backup so next apply captures a fresh backup with ~/.gemini present
+    if isolated_paths.backup_file.exists():
+        isolated_paths.backup_file.unlink()
+
+    # 2. Detected: Antigravity App plugin + CLI directory with existing colorScheme
+    gemini_dir = isolated_paths.home / ".gemini"
+    cli_dir = gemini_dir / "antigravity-cli"
+    cli_dir.mkdir(parents=True)
+    cli_settings = cli_dir / "settings.json"
+    cli_settings.write_text(
+        json.dumps({"colorScheme": "tokyo night", "editor": "nvim"}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    rep_apply = engine.apply(sample_wallpapers["sunset_cyber"], mode="dark", only_targets=("antigravity",))
+    assert rep_apply.ok
+
+    plugin_dir = gemini_dir / "config" / "plugins" / "pigmint"
+    manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "pigmint"
+    assert manifest["displayName"] == "Pigmint"
+    assert manifest["category"] == "themes"
+    assert manifest["logo"] == "assets/logo.svg"
+    assert (plugin_dir / "assets" / "logo.svg").is_file()
+
+    # Both paired dark + light theme files exist, share label "Pigmint", and satisfy WCAG AA
+    for mode_name in ("dark", "light"):
+        t_data = json.loads((plugin_dir / "themes" / f"pigmint-{mode_name}.json").read_text(encoding="utf-8"))
+        assert t_data["id"] == f"pigmint-{mode_name}"
+        assert t_data["label"] == "Pigmint"
+        assert t_data["mode"] == mode_name
+        seeds = t_data["seeds"]
+        assert contrast_ratio(seeds["foreground"], seeds["background"]) >= 7.0
+        assert contrast_ratio(seeds["foreground"], seeds["card"]) >= 7.0
+        assert contrast_ratio(seeds["primaryForeground"], seeds["primary"]) >= 4.5
+        assert contrast_ratio(seeds["link"], seeds["background"]) >= 4.5
+        assert contrast_ratio(seeds["link"], seeds["card"]) >= 4.5
+        assert contrast_ratio(t_data["syntax"]["comment"], seeds["background"]) >= 3.0
+
+    # If `agy` is installed on the host, verify strict official plugin validation passes with 0 errors/warnings
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        val = subprocess.run(
+            [agy_bin, "plugin", "validate", "--strict", str(plugin_dir)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert val.returncode == 0, f"agy plugin validate --strict failed:\n{val.stdout}\n{val.stderr}"
+
+    # CLI theme and settings.json synced cleanly preserving unrelated keys
+    cli_theme = cli_dir / "themes" / "pigmint.json"
+    assert cli_theme.is_file()
+    cli_theme_data = json.loads(cli_theme.read_text(encoding="utf-8"))
+    assert cli_theme_data["name"] == "Pigmint"
+    assert cli_theme_data["light"] is False
+    assert "accent" in cli_theme_data["colors"]
+    assert "keyword" in cli_theme_data["code"]
+    after_cli_settings = json.loads(cli_settings.read_text(encoding="utf-8"))
+    assert after_cli_settings["colorScheme"] == "Pigmint"
+    assert after_cli_settings["editor"] == "nvim"
+
+    # 3. Reset removes plugin dir and CLI theme file, and restores original CLI colorScheme
+    engine.reset()
+    assert not plugin_dir.exists()
+    assert not cli_theme.exists()
+    restored_cli_settings = json.loads(cli_settings.read_text(encoding="utf-8"))
+    assert restored_cli_settings == {"colorScheme": "tokyo night", "editor": "nvim"}
+
+    # 4. Malformed CLI settings.json is NEVER clobbered
+    malformed = "{ broken json"
+    cli_settings.write_text(malformed, encoding="utf-8")
+    rep_bad = engine.apply(sample_wallpapers["nordic_snow"], mode="light", only_targets=("antigravity",))
+    assert rep_bad.ok
+    assert "malformed" in rep_bad.results[0].message.lower()
+    assert cli_settings.read_text(encoding="utf-8") == malformed
+    assert (plugin_dir / "themes" / "pigmint-light.json").is_file()

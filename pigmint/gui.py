@@ -70,6 +70,7 @@ _TARGET_LABELS: Dict[str, str] = {
     "vscode": "VS Code",
     "apps": "btop / Qt / Zed",
     "t3code": "T3 Code",
+    "antigravity": "Antigravity",
 }
 
 _TUNING_HELP_ENTRIES: Tuple[Tuple[str, str], ...] = (

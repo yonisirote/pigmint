@@ -26,6 +26,7 @@ DEFAULT_TARGETS: Dict[str, bool] = {
     "chromium": True,
     "vscode": True,
     "t3code": True,
+    "antigravity": True,
     "apps": True,
 }
 
