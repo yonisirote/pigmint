@@ -24,15 +24,25 @@ _SETTINGS_KEYS = (
 
 
 def _surface_tone(base_hex: str, accent_hex: str, target_L: float, accent_blend: float = 0.0, min_chroma: float = 0.0) -> str:
-    """Place a surface hex at target OKLab lightness with optional accent warmth."""
-    seed = mix_oklab(base_hex, accent_hex, accent_blend) if accent_blend > 0.0 else base_hex
-    _L, C, H = rgb_to_oklch(hex_to_rgb(seed))
-    if C < min_chroma:
-        _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent_hex))
-        if C_acc >= 0.02:
-            C = min(min_chroma, C_acc * 0.35)
-            H = H_acc
-    return rgb_to_hex(oklch_to_rgb((max(0.05, min(0.99, target_L)), min(0.09, C), H)))
+    """Place a surface hex at target OKLab lightness while preserving the wallpaper's backdrop hue.
+
+    Never mix a complementary accent (e.g. orange sunset on a blue twilight sky) into an
+    already-chromatic backdrop, because OKLab linear mixing cancels chroma toward gray and
+    can flip the surface hue from blue to muddy brown. Only fall back to accent hue when
+    the wallpaper backdrop itself is near-achromatic (e.g. monochrome/grayscale wallpaper).
+    """
+    _L, C, H = rgb_to_oklch(hex_to_rgb(base_hex))
+    if C < 0.006:
+        seed = mix_oklab(base_hex, accent_hex, accent_blend) if accent_blend > 0.0 else base_hex
+        _, C, H = rgb_to_oklch(hex_to_rgb(seed))
+        if C < min_chroma:
+            _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent_hex))
+            if C_acc >= 0.02:
+                C = min(min_chroma, C_acc * 0.30)
+                H = H_acc
+    elif C < min_chroma:
+        C = min_chroma
+    return rgb_to_hex(oklch_to_rgb((max(0.05, min(0.99, target_L)), min(0.06, C), H)))
 
 
 def build_t3code_theme_dict(palette: Palette) -> Dict[str, object]:
@@ -49,27 +59,28 @@ def build_t3code_theme_dict(palette: Palette) -> Dict[str, object]:
     tint_scale = max(0.25, min(1.0, 0.35 + palette.surface_tint * 0.65))
 
     if is_dark:
-        bg_L = max(0.192, min(0.220, rgb_to_oklch(hex_to_rgb(palette.background))[0] + 0.024))
-        min_c = 0.015 * tint_scale
-        canvas = _surface_tone(palette.background, palette.accent, bg_L, accent_blend=0.05 * tint_scale, min_chroma=min_c)
-        chrome = _surface_tone(palette.panel_bg, palette.accent, bg_L - 0.012, accent_blend=0.05 * tint_scale, min_chroma=min_c)
-        toolbar = _surface_tone(palette.header_bg, palette.accent, bg_L, accent_blend=0.06 * tint_scale, min_chroma=min_c)
-        surface = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.036, accent_blend=0.07 * tint_scale, min_chroma=min_c)
-        surface_raised = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.054, accent_blend=0.08 * tint_scale, min_chroma=min_c)
-        surface_overlay = _surface_tone(palette.dialog_bg, palette.accent, bg_L + 0.042, accent_blend=0.07 * tint_scale, min_chroma=min_c)
-        control = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.074, accent_blend=0.09 * tint_scale, min_chroma=min_c)
+        bg_L, bg_C, _ = rgb_to_oklch(hex_to_rgb(palette.background))
+        bg_L = max(0.225, min(0.265, bg_L + 0.006))
+        min_c = max(bg_C, 0.018 * tint_scale)
+        canvas = _surface_tone(palette.background, palette.accent, bg_L, accent_blend=0.04 * tint_scale, min_chroma=min_c)
+        chrome = _surface_tone(palette.panel_bg, palette.accent, bg_L - 0.012, accent_blend=0.04 * tint_scale, min_chroma=min_c)
+        toolbar = _surface_tone(palette.header_bg, palette.accent, bg_L + 0.006, accent_blend=0.05 * tint_scale, min_chroma=min_c)
+        surface = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.038, accent_blend=0.06 * tint_scale, min_chroma=min_c)
+        surface_raised = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.056, accent_blend=0.07 * tint_scale, min_chroma=min_c)
+        surface_overlay = _surface_tone(palette.dialog_bg, palette.accent, bg_L + 0.046, accent_blend=0.06 * tint_scale, min_chroma=min_c)
+        control = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.076, accent_blend=0.08 * tint_scale, min_chroma=min_c)
         control_hover = mix_oklab(control, palette.accent, 0.20)
-        muted_bg = _surface_tone(palette.lighter_background, palette.accent, bg_L + 0.088, accent_blend=0.08 * tint_scale, min_chroma=min_c)
-        border = _surface_tone(palette.border, palette.accent, bg_L + 0.096, accent_blend=0.08 * tint_scale, min_chroma=min_c)
-        input_bg = _surface_tone(palette.view_bg, palette.accent, bg_L + 0.034, accent_blend=0.07 * tint_scale, min_chroma=min_c)
-        code_bg = _surface_tone(palette.background, palette.accent, bg_L - 0.014, accent_blend=0.04 * tint_scale, min_chroma=min_c)
-        sidebar = _surface_tone(palette.sidebar_bg, palette.accent, bg_L - 0.022, accent_blend=0.06 * tint_scale, min_chroma=min_c)
-        sidebar_ctrl = _surface_tone(palette.sidebar_bg, palette.accent, bg_L + 0.022, accent_blend=0.10 * tint_scale, min_chroma=min_c)
+        muted_bg = _surface_tone(palette.lighter_background, palette.accent, bg_L + 0.090, accent_blend=0.07 * tint_scale, min_chroma=min_c)
+        border = _surface_tone(palette.border, palette.accent, bg_L + 0.102, accent_blend=0.07 * tint_scale, min_chroma=min_c)
+        input_bg = _surface_tone(palette.view_bg, palette.accent, bg_L + 0.034, accent_blend=0.06 * tint_scale, min_chroma=min_c)
+        code_bg = _surface_tone(palette.background, palette.accent, bg_L - 0.016, accent_blend=0.03 * tint_scale, min_chroma=min_c)
+        sidebar = _surface_tone(palette.sidebar_bg, palette.accent, bg_L - 0.020, accent_blend=0.05 * tint_scale, min_chroma=min_c)
+        sidebar_ctrl = _surface_tone(palette.sidebar_bg, palette.accent, bg_L + 0.024, accent_blend=0.09 * tint_scale, min_chroma=min_c)
         sidebar_hover = mix_oklab(sidebar, palette.accent, 0.14)
         sidebar_active = mix_oklab(sidebar, palette.accent, 0.22)
         sidebar_selected = mix_oklab(sidebar, palette.accent, 0.28)
         accent_surface = mix_oklab(surface_raised, palette.accent, 0.24)
-        message_surface = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.042, accent_blend=0.08 * tint_scale, min_chroma=min_c)
+        message_surface = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.044, accent_blend=0.07 * tint_scale, min_chroma=min_c)
         error_surface = mix_oklab(surface, palette.red, 0.22)
         warning_surface = mix_oklab(surface, palette.orange, 0.22)
         update_surface = mix_oklab(surface, palette.blue, 0.22)

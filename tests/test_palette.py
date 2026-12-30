@@ -472,3 +472,51 @@ def test_gsettings_client_gio_acceleration_and_fallback(monkeypatch) -> None:
     assert client.get("org.fallback.only", "k") == "fallback-value"
     assert client.set("org.fallback.only", "k", "v") is True
     assert len(sub_calls) == 3
+
+
+def test_dark_vibe_captures_ambient_richness_and_focal_accent(tmp_path: Path) -> None:
+    """Rich chromatic dark wallpapers keep atmospheric surface tint and pick small glowing focal accents."""
+    from pigmint.oklab import hex_to_rgb, rgb_to_oklch
+
+    # 1. Moody indigo night with a small luminous cyan eclipse ring (~2.5% area)
+    eclipse = Image.new("RGB", (200, 120), (26, 30, 48))
+    for y in range(48, 72):
+        for x in range(88, 112):
+            if 64 <= (x - 100) ** 2 + (y - 60) ** 2 <= 144:
+                eclipse.putpixel((x, y), (110, 208, 240))
+    eclipse_path = tmp_path / "eclipse.png"
+    eclipse.save(eclipse_path)
+
+    # 2. Rich cobalt twilight backdrop vs pure neutral charcoal for surface-chroma comparison
+    twilight = Image.new("RGB", (200, 120), (32, 54, 112))
+    for y in range(48, 72):
+        for x in range(88, 112):
+            twilight.putpixel((x, y), (235, 138, 54))
+    twilight_path = tmp_path / "twilight.png"
+    twilight.save(twilight_path)
+
+    charcoal = Image.new("RGB", (200, 120), (34, 34, 34))
+    for y in range(48, 72):
+        for x in range(88, 112):
+            charcoal.putpixel((x, y), (180, 180, 180))
+    charcoal_path = tmp_path / "charcoal.png"
+    charcoal.save(charcoal_path)
+
+    pal_eclipse = extract_palette(eclipse_path, mode="dark")
+    pal_twilight = extract_palette(twilight_path, mode="dark")
+    pal_charcoal = extract_palette(charcoal_path, mode="dark")
+
+    bg_L, _, _ = rgb_to_oklch(hex_to_rgb(pal_eclipse.background))
+    tw_L, tw_C, _ = rgb_to_oklch(hex_to_rgb(pal_twilight.background))
+    _, ch_C, _ = rgb_to_oklch(hex_to_rgb(pal_charcoal.background))
+    acc_L, acc_C, acc_H = rgb_to_oklch(hex_to_rgb(pal_eclipse.accent))
+
+    # Comfortable dark surface lightness (not pitch black) and noticeably richer chroma on chromatic wallpapers
+    assert 0.21 <= bg_L <= 0.265
+    assert 0.21 <= tw_L <= 0.265
+    assert tw_C >= 0.024
+    assert tw_C > ch_C + 0.010
+    # Accent captures the glowing cyan ring (H ~ 195°-250°), not the dull dark indigo sky
+    assert 195.0 <= acc_H <= 250.0
+    assert acc_C >= 0.07
+    assert acc_L >= 0.55

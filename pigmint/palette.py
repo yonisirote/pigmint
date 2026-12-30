@@ -267,7 +267,7 @@ class _WeightedSample:
 _MAX_SAMPLES = 16384
 _CLUSTER_CACHE_MAX = 16
 _CLUSTER_CACHE_LOCK = threading.Lock()
-_CLUSTER_CACHE: "OrderedDict[Tuple[str, int, int], Tuple[float, List[Tuple[OKLab, float]]]]" = OrderedDict()
+_CLUSTER_CACHE: "OrderedDict[Tuple[str, int, int], Tuple[float, List[Tuple[OKLab, float, float]]]]" = OrderedDict()
 
 
 def _image_pixels(img: Image.Image) -> list:
@@ -343,8 +343,8 @@ def _sample_image(image_path: str | Path, max_dim: int = 160) -> Tuple[List[_Wei
     return samples, mean_L
 
 
-def _extract_clusters_cached(abs_wallpaper: str) -> Tuple[float, List[Tuple[OKLab, float]]]:
-    """Return cached (mean_L, clusters) keyed by (resolved_path, st_mtime_ns, st_size)."""
+def _extract_clusters_cached(abs_wallpaper: str) -> Tuple[float, List[Tuple[OKLab, float, float]]]:
+    """Return cached (mean_L, clusters) where each cluster is (lab, chroma_weight, area_count)."""
     path = Path(abs_wallpaper)
     try:
         st = path.stat()
@@ -361,7 +361,7 @@ def _extract_clusters_cached(abs_wallpaper: str) -> Tuple[float, List[Tuple[OKLa
             return cached[0], list(cached[1])
 
     samples, mean_L = _sample_image(abs_wallpaper)
-    clusters = _median_cut_oklab(samples, target_clusters=12)
+    clusters = _median_cut_oklab(samples, target_clusters=16)
 
     with _CLUSTER_CACHE_LOCK:
         _CLUSTER_CACHE[key] = (mean_L, list(clusters))
@@ -372,10 +372,10 @@ def _extract_clusters_cached(abs_wallpaper: str) -> Tuple[float, List[Tuple[OKLa
     return mean_L, list(clusters)
 
 
-def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 12) -> List[Tuple[OKLab, float]]:
-    """Run weighted OKLab median-cut quantization returning [(center_lab, total_weight)]."""
+def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 16) -> List[Tuple[OKLab, float, float]]:
+    """Run weighted OKLab median-cut quantization returning [(center_lab, total_weight, area_count)]."""
     if not samples:
-        return [((0.5, 0.0, 0.0), 1.0)]
+        return [((0.5, 0.0, 0.0), 1.0, 1.0)]
 
     buckets: List[List[_WeightedSample]] = [samples]
 
@@ -433,10 +433,12 @@ def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 12)
     step = max(1, len(samples) // 2400)
     k_samples = samples[::step]
     final_weights = [0.0] * len(centers)
+    final_areas = [0.0] * len(centers)
 
     for _ in range(3):
         sums = [(0.0, 0.0, 0.0) for _ in centers]
         weights = [0.0 for _ in centers]
+        areas = [0.0 for _ in centers]
         for s in k_samples:
             L, a, b = s.lab
             best_c = 0
@@ -448,6 +450,7 @@ def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 12)
                     best_c = ci
             w = s.weight
             weights[best_c] += w
+            areas[best_c] += 1.0
             prev = sums[best_c]
             sums[best_c] = (prev[0] + L * w, prev[1] + a * w, prev[2] + b * w)
         new_centers: List[OKLab] = []
@@ -459,8 +462,9 @@ def _median_cut_oklab(samples: List[_WeightedSample], target_clusters: int = 12)
                 new_centers.append(c)
         centers = new_centers
         final_weights = weights
+        final_areas = areas
 
-    pairs = list(zip(centers, final_weights))
+    pairs = list(zip(centers, final_weights, final_areas))
     pairs.sort(key=lambda item: item[1], reverse=True)
     return pairs
 
@@ -470,18 +474,62 @@ def _hue_dist(h1: float, h2: float) -> float:
     return min(d, 360.0 - d)
 
 
-def _score_accent_cluster(lab: OKLab, weight: float, extract_mode: str) -> float:
+def _select_ambient_backdrop(clusters: List[Tuple[OKLab, float, float]], is_dark: bool) -> str:
+    """Pick the wallpaper's dominant atmospheric backdrop cluster by area and calmness."""
+    if not clusters:
+        return "#1e2030" if is_dark else "#f2f4f8"
+
+    def _backdrop_score(item: Tuple[OKLab, float, float]) -> float:
+        lab, _w, area = item
+        L, a, b = lab
+        C = math.hypot(a, b)
+        # Prefer broad backdrop regions over small hyper-saturated neon/sun accents
+        calmness = 1.0 / (1.0 + max(0.0, C - 0.11) * 8.0)
+        if is_dark:
+            # Favor dark-to-mid atmospheric regions (sky, buildings, forest, shadow) over bright glare
+            tone_fit = 1.0 if L <= 0.52 else max(0.18, 1.0 - (L - 0.52) * 1.9)
+            if L < 0.08:
+                tone_fit *= 0.45
+        else:
+            # Favor mid-to-light atmospheric regions over dark silhouettes
+            tone_fit = 1.0 if L >= 0.48 else max(0.20, 1.0 - (0.48 - L) * 1.7)
+        return area * calmness * tone_fit
+
+    best_lab = max(clusters, key=_backdrop_score)[0]
+    return rgb_to_hex(oklab_to_rgb(best_lab))
+
+
+def _score_accent_cluster(
+    lab: OKLab,
+    weight: float,
+    extract_mode: str,
+    bg_lch: Optional[Tuple[float, float, float]] = None,
+) -> float:
     L, a, b = lab
     C = math.hypot(a, b)
-    # Penalize near-pure black, near-pure white, and mud
-    lightness_fit = max(0.15, 1.0 - abs(L - 0.60) * 1.4)
+    H = (math.degrees(math.atan2(b, a))) % 360.0
+    # Sublinear area weighting so small focal highlights (e.g. eclipse ring, neon sign, sunset glow)
+    # aren't drowned out by huge dark/flat background regions.
+    area_factor = max(weight, 1e-6) ** 0.42
+    # Favor luminous focal colors over dark muddy background chunks
+    lightness_fit = max(0.12, 1.0 - abs(L - 0.66) * 1.35)
+    if L < 0.34:
+        lightness_fit *= 0.35
+
+    distinct_bonus = 1.0
+    if bg_lch is not None:
+        bg_L, _bg_C, bg_H = bg_lch
+        hue_sep = _hue_dist(H, bg_H) / 180.0
+        l_sep = min(1.0, abs(L - bg_L) / 0.45)
+        distinct_bonus = 0.72 + 0.65 * hue_sep + 0.55 * l_sep
+
     if extract_mode == "vibrant":
-        return weight * (C**1.5) * lightness_fit
+        return area_factor * ((C + 0.008) ** 1.75) * lightness_fit * distinct_bonus
     if extract_mode == "pastel":
-        return weight * (C**0.9) * max(0.2, 1.0 - abs(L - 0.72) * 1.5)
+        return area_factor * ((C + 0.015) ** 1.05) * max(0.2, 1.0 - abs(L - 0.75) * 1.4) * distinct_bonus
     if extract_mode == "muted":
-        return weight * math.sqrt(max(C, 0.01)) * lightness_fit
-    return weight * (0.04 + C * 4.5) * lightness_fit
+        return area_factor * math.sqrt(max(C, 0.01)) * lightness_fit * distinct_bonus
+    return area_factor * ((C + 0.012) ** 1.45) * lightness_fit * distinct_bonus
 
 
 def _apply_extract_style(hex_color: str, extract_mode: str, saturation: float, is_dark: bool) -> str:
@@ -931,34 +979,41 @@ def build_palette_from_colors(
         if clusters:
             clusters = [(_rotate_oklab_hue(lab, hs), w) for lab, w in clusters]
 
-    _, _, H_bg = rgb_to_oklch(hex_to_rgb(background_seed))
+    L_seed, C_seed, H_bg = rgb_to_oklch(hex_to_rgb(background_seed))
     _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent))
-    _, C_seed, _ = rgb_to_oklch(hex_to_rgb(background_seed))
 
     # If background seed is essentially gray, inherit subtle hue from accent
     surface_hue = H_bg if C_seed >= 0.015 else H_acc
-    surface_chroma = min(0.036, (0.008 + 0.028 * tint) * max(0.3, min(1.3, sat)))
+    # Adapt surface chroma to BOTH user tint slider and the wallpaper's actual backdrop richness,
+    # so rich cobalt dusk skylines feel unmistakably twilight-blue while slate highways stay calm.
+    ambient_chroma_boost = min(0.022, C_seed * 0.26)
+    surface_chroma = min(
+        0.054,
+        (0.004 + (0.028 + ambient_chroma_boost) * tint) * max(0.3, min(1.3, sat)),
+    )
 
     if is_dark:
-        bg_L = 0.175
+        # Adaptive dark-theme sweet spot (Tokyo Night / Catppuccin / Rose Pine: L ≈ 0.215–0.258)
+        # instead of crushing every wallpaper down to near-black L=0.175.
+        bg_L = max(0.215, min(0.258, 0.212 + max(0.0, min(0.55, L_seed - 0.14)) * 0.115))
         background = rgb_to_hex(oklch_to_rgb((bg_L, surface_chroma, surface_hue)))
-        dark_background = rgb_to_hex(oklch_to_rgb((0.140, surface_chroma * 0.9, surface_hue)))
-        darker_background = rgb_to_hex(oklch_to_rgb((0.105, surface_chroma * 0.8, surface_hue)))
-        lighter_background = rgb_to_hex(oklch_to_rgb((0.235, surface_chroma * 1.1, surface_hue)))
+        dark_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.020, surface_chroma * 0.92, surface_hue)))
+        darker_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.038, surface_chroma * 0.85, surface_hue)))
+        lighter_background = rgb_to_hex(oklch_to_rgb((bg_L + 0.054, surface_chroma * 1.08, surface_hue)))
 
-        panel_bg = rgb_to_hex(oklch_to_rgb((0.152, surface_chroma * 0.95, surface_hue)))
-        header_bg = rgb_to_hex(oklch_to_rgb((0.188, surface_chroma * 1.0, surface_hue)))
+        panel_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.016, surface_chroma * 0.95, surface_hue)))
+        header_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.016, surface_chroma * 1.02, surface_hue)))
         window_bg = background
-        view_bg = rgb_to_hex(oklch_to_rgb((0.158, surface_chroma * 0.9, surface_hue)))
-        sidebar_bg = rgb_to_hex(oklch_to_rgb((0.165, surface_chroma * 0.98, surface_hue)))
-        card_bg = rgb_to_hex(oklch_to_rgb((0.222, surface_chroma * 1.05, surface_hue)))
-        dialog_bg = rgb_to_hex(oklch_to_rgb((0.245, surface_chroma * 1.05, surface_hue)))
-        border = rgb_to_hex(oklch_to_rgb((0.295, surface_chroma * 1.0, surface_hue)))
+        view_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.008, surface_chroma * 0.94, surface_hue)))
+        sidebar_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.012, surface_chroma * 0.98, surface_hue)))
+        card_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.040, surface_chroma * 1.06, surface_hue)))
+        dialog_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.060, surface_chroma * 1.08, surface_hue)))
+        border = rgb_to_hex(oklch_to_rgb((bg_L + 0.105, surface_chroma * 1.02, surface_hue)))
 
-        fg_seed = rgb_to_hex(oklch_to_rgb((0.915, min(0.014, surface_chroma * 0.45), surface_hue)))
+        fg_seed = rgb_to_hex(oklch_to_rgb((0.920, min(0.016, surface_chroma * 0.42), surface_hue)))
         foreground = ensure_contrast(fg_seed, background, min_ratio=7.5, prefer_lighter=True)
         dark_foreground = ensure_contrast(
-            rgb_to_hex(oklch_to_rgb((0.72, min(0.015, surface_chroma * 0.5), surface_hue))),
+            rgb_to_hex(oklch_to_rgb((0.74, min(0.018, surface_chroma * 0.48), surface_hue))),
             background,
             min_ratio=4.6,
             prefer_lighter=True,
@@ -966,25 +1021,26 @@ def build_palette_from_colors(
         light_foreground = ensure_contrast(adjust_lightness(foreground, 0.03), background, min_ratio=9.0, prefer_lighter=True)
         bright_foreground = ensure_contrast("#f8fafc", background, min_ratio=10.0, prefer_lighter=True)
     else:
-        bg_L = 0.962
-        background = rgb_to_hex(oklch_to_rgb((bg_L, surface_chroma * 0.55, surface_hue)))
-        dark_background = rgb_to_hex(oklch_to_rgb((0.920, surface_chroma * 0.68, surface_hue)))
-        darker_background = rgb_to_hex(oklch_to_rgb((0.880, surface_chroma * 0.75, surface_hue)))
-        lighter_background = rgb_to_hex(oklch_to_rgb((0.988, surface_chroma * 0.35, surface_hue)))
+        bg_L = max(0.946, min(0.964, 0.962 - min(0.015, C_seed * 0.12)))
+        light_chroma = min(0.028, surface_chroma * 0.62)
+        background = rgb_to_hex(oklch_to_rgb((bg_L, light_chroma, surface_hue)))
+        dark_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.042, light_chroma * 1.18, surface_hue)))
+        darker_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.080, light_chroma * 1.25, surface_hue)))
+        lighter_background = rgb_to_hex(oklch_to_rgb((min(0.990, bg_L + 0.026), light_chroma * 0.65, surface_hue)))
 
-        panel_bg = rgb_to_hex(oklch_to_rgb((0.934, surface_chroma * 0.68, surface_hue)))
-        header_bg = rgb_to_hex(oklch_to_rgb((0.942, surface_chroma * 0.62, surface_hue)))
+        panel_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.028, light_chroma * 1.15, surface_hue)))
+        header_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.020, light_chroma * 1.10, surface_hue)))
         window_bg = background
         view_bg = lighter_background
-        sidebar_bg = rgb_to_hex(oklch_to_rgb((0.938, surface_chroma * 0.65, surface_hue)))
-        card_bg = rgb_to_hex(oklch_to_rgb((0.982, surface_chroma * 0.40, surface_hue)))
+        sidebar_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.024, light_chroma * 1.12, surface_hue)))
+        card_bg = rgb_to_hex(oklch_to_rgb((min(0.986, bg_L + 0.020), light_chroma * 0.72, surface_hue)))
         dialog_bg = lighter_background
-        border = rgb_to_hex(oklch_to_rgb((0.825, surface_chroma * 0.75, surface_hue)))
+        border = rgb_to_hex(oklch_to_rgb((bg_L - 0.130, light_chroma * 1.25, surface_hue)))
 
-        fg_seed = rgb_to_hex(oklch_to_rgb((0.225, min(0.018, surface_chroma * 0.6), surface_hue)))
+        fg_seed = rgb_to_hex(oklch_to_rgb((0.225, min(0.020, surface_chroma * 0.55), surface_hue)))
         foreground = ensure_contrast(fg_seed, background, min_ratio=7.5, prefer_lighter=False)
         dark_foreground = ensure_contrast(
-            rgb_to_hex(oklch_to_rgb((0.43, min(0.018, surface_chroma * 0.6), surface_hue))),
+            rgb_to_hex(oklch_to_rgb((0.43, min(0.020, surface_chroma * 0.55), surface_hue))),
             background,
             min_ratio=4.6,
             prefer_lighter=False,
@@ -1103,19 +1159,24 @@ def extract_palette(
 
     hs = max(-180.0, min(180.0, float(hue_shift)))
     abs_wallpaper = str(Path(image_path).expanduser().resolve())
-    mean_L, clusters = _extract_clusters_cached(abs_wallpaper)
+    mean_L, raw_clusters = _extract_clusters_cached(abs_wallpaper)
 
     resolved_mode = mode
     if resolved_mode == "auto":
         resolved_mode = "light" if mean_L >= 0.62 else "dark"
     is_dark = resolved_mode == "dark"
 
+    clusters: List[Tuple[OKLab, float]] = [(lab, w) for lab, w, _area in raw_clusters]
     swatches = [rgb_to_hex(oklab_to_rgb(lab)) for lab, _ in clusters[:8]]
 
-    # Choose dominant background hue seed from largest weight cluster
-    bg_seed = rgb_to_hex(oklab_to_rgb(clusters[0][0]))
+    # Choose atmospheric backdrop seed by area & calmness (not neon highlights)
+    bg_seed = _select_ambient_backdrop(raw_clusters, is_dark=is_dark)
+    bg_lch = rgb_to_oklch(hex_to_rgb(bg_seed))
 
-    best_lab, _ = max(clusters, key=lambda item: _score_accent_cluster(item[0], item[1], extract_mode))
+    best_lab = max(
+        raw_clusters,
+        key=lambda item: _score_accent_cluster(item[0], item[1], extract_mode, bg_lch=bg_lch),
+    )[0]
     raw_accent = rgb_to_hex(oklab_to_rgb(best_lab))
     extracted_accent_hex = _apply_extract_style(raw_accent, extract_mode, saturation, is_dark)
     _, extracted_chroma, _ = rgb_to_oklch(hex_to_rgb(extracted_accent_hex))

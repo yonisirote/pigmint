@@ -1767,7 +1767,7 @@ def test_dark_mode_surface_and_mint_green_brightness_alignment(
     from pigmint.targets.cinnamon_gtk import _MINT_GREEN_BASE_L, _THEME_CACHE_VERSION
 
     assert _MINT_GREEN_BASE_L == 0.725
-    assert _THEME_CACHE_VERSION == "v3"
+    assert _THEME_CACHE_VERSION == "v4"
 
     pal = extract_palette(sample_wallpapers["sunset_cyber"], mode="dark", accent_override="#3d7bff")
     acc_l = rgb_to_oklch(hex_to_rgb(pal.accent))[0]
@@ -1917,11 +1917,11 @@ def test_t3code_target_apply_not_detected_malformed_and_reset(
     assert rendered_data["name"] == "Pigmint"
     assert rendered_data["appearance"] == "dark"
     assert rendered_data["accent"] == rep_missing.palette.accent
-    # Dark mode T3 Code canvas is lifted above near-black terminal bg and aligned with Cinnamon/Helium
+    # Dark mode T3 Code canvas sits in the comfortable Tokyo Night / Catppuccin band (L≈0.22..0.27)
     canvas_l = rgb_to_oklch(hex_to_rgb(rendered_data["canvas"]))[0]
     bg_l = rgb_to_oklch(hex_to_rgb(rep_missing.palette.background))[0]
-    assert 0.19 <= canvas_l <= 0.23
-    assert canvas_l > bg_l
+    assert 0.22 <= canvas_l <= 0.27
+    assert canvas_l >= bg_l
     assert rendered_data["colors"]["messageAction"] == rep_missing.palette.accent
     assert rendered_data["variants"]["light"] == rendered_data["colors"]
     assert "sidebarRowSelected" in rendered_data["colors"]
@@ -2016,6 +2016,7 @@ def test_chromium_policy_color_matches_dark_and_light_surface_brightness(
     )
 
     # Dark mode with a vivid crimson/coral accent must NOT blast bright red into BrowserThemeColor
+    # and keeps calm OKLab chroma so Chromium's HSL lifter stays refined rather than neon
     rep_dark = engine.apply(
         sample_wallpapers["sunset_cyber"],
         mode="dark",
@@ -2027,8 +2028,8 @@ def test_chromium_policy_color_matches_dark_and_light_surface_brightness(
     assert dark_policy["BrowserColorScheme"] == "dark"
     dark_l, dark_c, _ = rgb_to_oklch(hex_to_rgb(dark_policy["BrowserThemeColor"]))
     assert dark_policy["BrowserThemeColor"] != rep_dark.palette.accent
-    assert 0.13 <= dark_l <= 0.18
-    assert dark_c <= 0.035
+    assert 0.21 <= dark_l <= 0.26
+    assert dark_c <= 0.022
 
     # Light mode must emit a genuinely light softly-tinted BrowserThemeColor
     rep_light = engine.apply(
@@ -2055,6 +2056,36 @@ def test_custom_accent_override_keeps_ansi_semantic_swatches_stable(
     overridden = extract_palette(wp, mode="dark", accent_override="#6c7086")
     for role in ("red", "green", "yellow", "blue", "magenta", "cyan"):
         assert getattr(overridden, role) == getattr(base, role)
+
+
+def test_t3code_and_antigravity_preserve_blue_backdrop_with_complementary_orange_accent() -> None:
+    """Complementary warm accent on a cool twilight wallpaper must NOT flip app surfaces to brown."""
+    from pigmint.oklab import rgb_to_oklch
+    from pigmint.palette import build_palette_from_colors
+    from pigmint.targets.antigravity import build_antigravity_theme_dict
+    from pigmint.targets.t3code import build_t3code_theme_dict
+
+    pal = build_palette_from_colors(
+        accent="#eb8a36",
+        background_seed="#243a68",
+        mode="dark",
+    )
+    t3 = build_t3code_theme_dict(pal)
+    agy = build_antigravity_theme_dict(pal)
+
+    bg_L, bg_C, bg_H = rgb_to_oklch(hex_to_rgb(pal.background))
+    t3_L, t3_C, t3_H = rgb_to_oklch(hex_to_rgb(t3["colors"]["canvas"]))
+    t3_sb_L, t3_sb_C, t3_sb_H = rgb_to_oklch(hex_to_rgb(t3["colors"]["sidebar"]))
+    agy_L, agy_C, agy_H = rgb_to_oklch(hex_to_rgb(agy["seeds"]["background"]))
+
+    # All three surfaces must stay in the cool blue/indigo hue sector (~230°-295°), not orange/brown (~40°-80°)
+    for hue in (bg_H, t3_H, t3_sb_H, agy_H):
+        assert 220.0 <= hue <= 300.0
+    assert t3_C >= 0.015
+    assert agy_C >= 0.015
+    assert abs(t3_L - agy_L) <= 0.02
+    assert 0.22 <= t3_L <= 0.27
+    assert 0.22 <= agy_L <= 0.27
 
 
 def test_watcher_uses_stdbuf_writes_pid_and_toggles_autostart(

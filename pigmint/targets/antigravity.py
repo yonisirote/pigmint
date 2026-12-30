@@ -68,8 +68,11 @@ def _ensure_dual_contrast(color: str, bg: str, card: str, min_ratio: float, is_d
 
 
 def _surface_tone(base_hex: str, accent_hex: str, target_L: float, accent_blend: float = 0.0) -> str:
-    seed = mix_oklab(base_hex, accent_hex, accent_blend) if accent_blend > 0.0 else base_hex
-    _L, C, H = rgb_to_oklch(hex_to_rgb(seed))
+    """Place a surface hex at target OKLab lightness while preserving the wallpaper's backdrop hue."""
+    _L, C, H = rgb_to_oklch(hex_to_rgb(base_hex))
+    if C < 0.006 and accent_blend > 0.0:
+        seed = mix_oklab(base_hex, accent_hex, accent_blend)
+        _, C, H = rgb_to_oklch(hex_to_rgb(seed))
     return rgb_to_hex(oklch_to_rgb((max(0.05, min(0.99, target_L)), min(0.06, C), H)))
 
 
@@ -95,12 +98,12 @@ def build_antigravity_theme_dict(palette: Palette, *, theme_id: Optional[str] = 
     resolved_id = theme_id or f"pigmint-{palette.mode}"
 
     if is_dark:
-        bg_L = max(0.188, min(0.215, rgb_to_oklch(hex_to_rgb(palette.background))[0] + 0.018))
+        bg_L = max(0.225, min(0.265, rgb_to_oklch(hex_to_rgb(palette.background))[0] + 0.006))
         bg = _surface_tone(palette.background, palette.accent, bg_L, accent_blend=0.04)
         sidebar = _surface_tone(palette.sidebar_bg, palette.accent, bg_L - 0.020, accent_blend=0.04)
         sidebar_strong = _surface_tone(palette.panel_bg, palette.accent, bg_L - 0.032, accent_blend=0.04)
-        card = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.038, accent_blend=0.06)
-        card_strong = _surface_tone(palette.dialog_bg, palette.accent, bg_L + 0.055, accent_blend=0.06)
+        card = _surface_tone(palette.card_bg, palette.accent, bg_L + 0.040, accent_blend=0.06)
+        card_strong = _surface_tone(palette.dialog_bg, palette.accent, bg_L + 0.058, accent_blend=0.06)
         border_base = _surface_tone(palette.border, palette.accent, bg_L + 0.105, accent_blend=0.07)
     else:
         bg = palette.background

@@ -38,7 +38,7 @@ _INI_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 _INI_KV_RE = re.compile(r"^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*)$")
 
 _MINT_GREEN_BASE_L = 0.725
-_THEME_CACHE_VERSION = "v3"
+_THEME_CACHE_VERSION = "v4"
 _MAX_CACHED_THEMES = 8
 _EXCLUDED_CACHE_FILES = frozenset({"index.theme"})
 
@@ -211,7 +211,7 @@ def _remap_rgb_token(
             new_L = max(0.06, min(0.995, L + shift * w))
 
         if palette.surface_tint > 0.01:
-            tint_chroma = min(0.032, palette.surface_tint * 0.032)
+            tint_chroma = min(0.054, max(bg_lch[1], palette.surface_tint * 0.032))
             if palette.mode == "light":
                 tint_chroma *= 0.60
             if new_L > 0.94 or new_L < 0.07:
