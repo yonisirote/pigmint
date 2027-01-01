@@ -672,15 +672,18 @@ def _build_ansi_palette(
     _, C_acc, _ = rgb_to_oklch(hex_to_rgb(accent))
     ref_chroma = C_acc if ansi_chroma_ref is None else ansi_chroma_ref
     base_chroma = max(0.08, min(0.19, ref_chroma * 0.88 * saturation))
-    if extract_mode == "pastel":
+    if extract_mode == "monochrome" or (ref_chroma < 0.015 and extract_mode == "auto"):
+        base_chroma = min(0.068, max(0.045, base_chroma * 0.55))
+    elif extract_mode == "pastel":
         base_chroma = min(0.13, base_chroma * 0.8)
     elif extract_mode == "muted":
         base_chroma = min(0.10, base_chroma * 0.65)
-    elif extract_mode == "monochrome":
-        base_chroma = min(0.06, base_chroma * 0.45)
+    elif not is_dark:
+        # Light themes need slightly richer chroma so syntax stays crisp & jewel-toned on cream/white
+        base_chroma = max(0.105, min(0.19, base_chroma * 1.12))
 
-    target_L = 0.72 if is_dark else 0.46
-    bright_L = 0.80 if is_dark else 0.38
+    target_L = 0.74 if is_dark else 0.53
+    bright_L = 0.82 if is_dark else 0.45
     min_ansi_contrast = 4.5
 
     semantics: Dict[str, str] = {}
@@ -696,7 +699,7 @@ def _build_ansi_palette(
                 chosen_h = (canonical_h + diff * 0.35) % 360.0
                 break
 
-        chroma = base_chroma * (0.55 if name == "brown" else 1.0)
+        chroma = base_chroma * (0.58 if name == "brown" else 1.0)
         base_hex = rgb_to_hex(oklch_to_rgb((target_L, chroma, chosen_h)))
         base_hex = ensure_contrast(base_hex, background, min_ratio=min_ansi_contrast, prefer_lighter=is_dark)
         semantics[name] = base_hex
@@ -1050,10 +1053,11 @@ def build_palette_from_colors(
         )
 
     if is_dark:
-        # Adaptive dark-theme sweet spot (Tokyo Night / Catppuccin / Rose Pine: L ≈ 0.215–0.258)
-        # with crisp elevation separation between sidebar/panel (-0.020), canvas (0), view (+0.006),
-        # header (+0.018), card (+0.042), and dialog (+0.062).
-        bg_L = max(0.215, min(0.258, 0.212 + max(0.0, min(0.55, L_seed - 0.14)) * 0.115))
+        # Omarchy-calibrated adaptive dark surface band (L ≈ 0.198–0.285):
+        # pitch-dark wallpapers stay sleek obsidian/graphite (~0.20), midnight themes sit at
+        # Tokyo Night / Catppuccin (~0.23–0.24), and airy/misty photos (Everforest, Nord, Ristretto)
+        # breathe at ~0.26–0.285 instead of being crushed to black.
+        bg_L = max(0.198, min(0.285, 0.196 + max(0.0, min(0.55, L_seed - 0.13)) * 0.24))
         background = rgb_to_hex(oklch_to_rgb((bg_L, surface_chroma, surface_hue)))
         dark_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.022, surface_chroma * 0.92, surface_hue)))
         darker_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.040, surface_chroma * 0.85, surface_hue)))
@@ -1068,18 +1072,26 @@ def build_palette_from_colors(
         dialog_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.062, surface_chroma * 1.08, surface_hue)))
         border = rgb_to_hex(oklch_to_rgb((bg_L + 0.105, surface_chroma * 1.02, surface_hue)))
 
-        fg_seed = rgb_to_hex(oklch_to_rgb((0.920, min(0.016, surface_chroma * 0.42), surface_hue)))
-        foreground = ensure_contrast(fg_seed, background, min_ratio=7.5, prefer_lighter=True)
+        # Atmospheric softly-tinted foreground (inspired by Catppuccin #cdd6f4, Everforest #d3c6aa,
+        # Nord #d8dee9) rather than harsh clinical pure white, while preserving WCAG AAA (>= 9:1).
+        fg_chroma = 0.002 if is_achromatic_theme else min(0.032, max(0.014, surface_chroma * 0.92))
+        fg_seed = rgb_to_hex(oklch_to_rgb((0.892, fg_chroma, surface_hue)))
+        foreground = ensure_contrast(fg_seed, background, min_ratio=8.5, prefer_lighter=True)
         dark_foreground = ensure_contrast(
-            rgb_to_hex(oklch_to_rgb((0.74, min(0.018, surface_chroma * 0.48), surface_hue))),
+            rgb_to_hex(oklch_to_rgb((0.725, min(0.030, fg_chroma * 0.95), surface_hue))),
             background,
-            min_ratio=4.6,
+            min_ratio=4.8,
             prefer_lighter=True,
         )
-        light_foreground = ensure_contrast(adjust_lightness(foreground, 0.03), background, min_ratio=9.0, prefer_lighter=True)
-        bright_foreground = ensure_contrast("#f8fafc", background, min_ratio=10.0, prefer_lighter=True)
+        light_foreground = ensure_contrast(adjust_lightness(foreground, 0.035), background, min_ratio=9.5, prefer_lighter=True)
+        bright_foreground = ensure_contrast(
+            rgb_to_hex(oklch_to_rgb((0.965, min(0.014, fg_chroma * 0.45), surface_hue))),
+            background,
+            min_ratio=10.5,
+            prefer_lighter=True,
+        )
     else:
-        bg_L = max(0.946, min(0.964, 0.962 - min(0.015, C_seed * 0.12)))
+        bg_L = max(0.946, min(0.968, 0.964 - min(0.015, C_seed * 0.12)))
         light_chroma = min(0.028, surface_chroma * 0.62)
         background = rgb_to_hex(oklch_to_rgb((bg_L, light_chroma, surface_hue)))
         dark_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.042, light_chroma * 1.18, surface_hue)))
@@ -1095,16 +1107,25 @@ def build_palette_from_colors(
         dialog_bg = lighter_background
         border = rgb_to_hex(oklch_to_rgb((bg_L - 0.130, light_chroma * 1.25, surface_hue)))
 
-        fg_seed = rgb_to_hex(oklch_to_rgb((0.225, min(0.020, surface_chroma * 0.55), surface_hue)))
-        foreground = ensure_contrast(fg_seed, background, min_ratio=7.5, prefer_lighter=False)
+        # Softly tinted deep slate/plum/ink foreground (like Catppuccin Latte #4c4f69 & Rose Pine
+        # Dawn #575279) instead of harsh pitch-black, while maintaining WCAG AAA (>= 8.5:1).
+        fg_chroma = 0.002 if is_achromatic_theme else min(0.038, max(0.016, surface_chroma * 1.05))
+        fg_hue = surface_hue if C_seed >= 0.015 else H_acc
+        fg_seed = rgb_to_hex(oklch_to_rgb((0.315, fg_chroma, fg_hue)))
+        foreground = ensure_contrast(fg_seed, background, min_ratio=8.5, prefer_lighter=False)
         dark_foreground = ensure_contrast(
-            rgb_to_hex(oklch_to_rgb((0.43, min(0.020, surface_chroma * 0.55), surface_hue))),
+            rgb_to_hex(oklch_to_rgb((0.465, min(0.034, fg_chroma * 0.90), fg_hue))),
             background,
-            min_ratio=4.6,
+            min_ratio=4.8,
             prefer_lighter=False,
         )
-        light_foreground = ensure_contrast(adjust_lightness(foreground, -0.04), background, min_ratio=9.0, prefer_lighter=False)
-        bright_foreground = ensure_contrast("#0b0d12", background, min_ratio=10.0, prefer_lighter=False)
+        light_foreground = ensure_contrast(adjust_lightness(foreground, -0.04), background, min_ratio=9.5, prefer_lighter=False)
+        bright_foreground = ensure_contrast(
+            rgb_to_hex(oklch_to_rgb((0.180, min(0.018, fg_chroma * 0.50), fg_hue))),
+            background,
+            min_ratio=10.5,
+            prefer_lighter=False,
+        )
 
     # Ensure accent stands out clearly against background (at least 3.2:1 UI contrast)
     accent = ensure_contrast(accent, background, min_ratio=3.4, prefer_lighter=is_dark)

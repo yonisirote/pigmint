@@ -98,7 +98,7 @@ def build_antigravity_theme_dict(palette: Palette, *, theme_id: Optional[str] = 
     resolved_id = theme_id or f"pigmint-{palette.mode}"
 
     if is_dark:
-        bg_L = max(0.225, min(0.265, rgb_to_oklch(hex_to_rgb(palette.background))[0] + 0.006))
+        bg_L = max(0.215, min(0.290, rgb_to_oklch(hex_to_rgb(palette.background))[0] + 0.005))
         bg = _surface_tone(palette.background, palette.accent, bg_L, accent_blend=0.04)
         sidebar = _surface_tone(palette.sidebar_bg, palette.accent, bg_L - 0.020, accent_blend=0.04)
         sidebar_strong = _surface_tone(palette.panel_bg, palette.accent, bg_L - 0.032, accent_blend=0.04)

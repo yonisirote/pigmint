@@ -181,7 +181,7 @@ def _chromium_policy_color(palette: Palette) -> str:
     """
     if palette.mode == "dark":
         L, C, H = rgb_to_oklch(hex_to_rgb(palette.background))
-        L = max(0.22, min(0.255, L))
+        L = max(0.205, min(0.275, L))
         # Keep true monochrome wallpapers neutral graphite; calm chroma on colored wallpapers so
         # Chromium's HSL toolbar lift stays refined instead of oversaturating.
         if C < 0.006 or palette.surface_tint <= 0.05:

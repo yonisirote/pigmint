@@ -60,8 +60,8 @@ def build_t3code_theme_dict(palette: Palette) -> Dict[str, object]:
 
     if is_dark:
         bg_L, bg_C, _ = rgb_to_oklch(hex_to_rgb(palette.background))
-        bg_L = max(0.225, min(0.265, bg_L + 0.006))
-        min_c = max(bg_C, 0.018 * tint_scale)
+        bg_L = max(0.215, min(0.290, bg_L + 0.005))
+        min_c = max(bg_C, 0.018 * tint_scale) if bg_C >= 0.006 else 0.0
         canvas = _surface_tone(palette.background, palette.accent, bg_L, accent_blend=0.04 * tint_scale, min_chroma=min_c)
         chrome = _surface_tone(palette.panel_bg, palette.accent, bg_L - 0.012, accent_blend=0.04 * tint_scale, min_chroma=min_c)
         toolbar = _surface_tone(palette.header_bg, palette.accent, bg_L + 0.006, accent_blend=0.05 * tint_scale, min_chroma=min_c)

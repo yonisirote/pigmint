@@ -491,6 +491,7 @@ stage {{
 
 def _gtk3_override_css(palette: Palette) -> str:
     hover_bg = mix_oklab(palette.card_bg, palette.accent, 0.14)
+    focus_border = mix_oklab(palette.border, palette.accent, 0.42)
     return f"""
 /* Pigmint GTK3 semantic unification */
 @define-color theme_bg_color {palette.window_bg};
@@ -509,7 +510,7 @@ def _gtk3_override_css(palette: Palette) -> str:
 @define-color wm_bg_unfocused {palette.panel_bg};
 @define-color wm_title {palette.foreground};
 @define-color wm_title_unfocused {palette.dark_foreground};
-@define-color wm_border {palette.border};
+@define-color wm_border {focus_border};
 @define-color wm_border_unfocused {palette.border};
 @define-color wm_highlight {palette.lighter_background};
 @define-color wm_icon_close_bg {palette.on_accent};

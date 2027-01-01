@@ -587,3 +587,36 @@ def test_cohesive_gradient_sky_beats_single_muddy_shadow_cluster(tmp_path: Path)
     # Backdrop must stay in the cool blue sky sector (~220°-280°), NOT brown rock (~60°-100°)
     assert 215.0 <= bg_h <= 285.0
     assert bg_c >= 0.015
+
+
+def test_omarchy_vibe_tinted_foreground_and_airy_dark_surface_range() -> None:
+    """Chromatic themes tint foreground subtly (WCAG AAA) and adapt dark lightness to backdrop."""
+    from pigmint.oklab import contrast_ratio, hex_to_rgb, rgb_to_oklch
+    from pigmint.palette import build_palette_from_colors
+
+    # 1. Pitch-dark backdrop vs airy misty backdrop (Everforest/Nord)
+    deep = build_palette_from_colors(accent="#7aa2f7", background_seed="#121420", mode="dark")
+    airy = build_palette_from_colors(accent="#709f80", background_seed="#4a5e68", mode="dark")
+    deep_L = rgb_to_oklch(hex_to_rgb(deep.background))[0]
+    airy_L = rgb_to_oklch(hex_to_rgb(airy.background))[0]
+    assert 0.195 <= deep_L <= 0.225
+    assert 0.255 <= airy_L <= 0.290
+    assert airy_L - deep_L >= 0.045
+
+    # 2. Atmospheric tinted foreground in both dark and light mode, preserving >= 8.5:1 AAA contrast
+    dark_fg_L, dark_fg_C, _ = rgb_to_oklch(hex_to_rgb(airy.foreground))
+    assert 0.85 <= dark_fg_L <= 0.92
+    assert dark_fg_C >= 0.012
+    assert contrast_ratio(airy.foreground, airy.background) >= 8.5
+
+    light_warm = build_palette_from_colors(accent="#2d3f72", background_seed="#e8cca9", mode="light")
+    light_fg_L, light_fg_C, _ = rgb_to_oklch(hex_to_rgb(light_warm.foreground))
+    assert 0.26 <= light_fg_L <= 0.36
+    assert light_fg_C >= 0.014
+    assert contrast_ratio(light_warm.foreground, light_warm.background) >= 8.5
+
+    # 3. Light-mode ANSI colors stay crisp and contrast-checked (not murky L < 0.45)
+    for role in ("red", "green", "blue", "magenta", "cyan"):
+        col = getattr(light_warm, role)
+        assert contrast_ratio(col, light_warm.background) >= 4.5
+        assert rgb_to_oklch(hex_to_rgb(col))[1] >= 0.085
