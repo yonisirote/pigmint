@@ -313,6 +313,25 @@ def _build_swatch_css(palette: Palette) -> str:
         border: 1px solid {palette.border};
         padding: 2px 8px;
     }}
+    .pigmint-window entry,
+    .pigmint-window entry.search {{
+        background-image: none;
+        background-color: {palette.view_bg};
+        color: {palette.foreground};
+        border: 1px solid {palette.border};
+        border-radius: 7px;
+        caret-color: {palette.accent};
+        box-shadow: none;
+    }}
+    .pigmint-window entry:focus,
+    .pigmint-window entry.search:focus {{
+        border-color: {palette.accent};
+        box-shadow: 0 0 0 1px {palette.accent_active};
+    }}
+    .pigmint-window entry selection {{
+        background-color: {palette.accent};
+        color: {palette.on_accent};
+    }}
     .pigmint-window scale highlight {{
         background-image: none;
         background-color: {palette.accent};
@@ -407,7 +426,8 @@ def _build_swatch_css(palette: Palette) -> str:
         border-color: {palette.accent};
         box-shadow: 0 0 0 2px {palette.accent_active};
     }}
-    .pigmint-seg-btn {{
+    window.pigmint-window .pigmint-seg-btn,
+    window.pigmint-window button.pigmint-seg-btn {{
         background-image: none;
         background-color: {palette.panel_bg};
         color: {palette.foreground};
@@ -416,19 +436,24 @@ def _build_swatch_css(palette: Palette) -> str:
         box-shadow: none;
         text-shadow: none;
     }}
-    .pigmint-seg-btn:hover {{
+    window.pigmint-window .pigmint-seg-btn:hover,
+    window.pigmint-window button.pigmint-seg-btn:hover {{
         background-image: none;
         background-color: {palette.card_bg};
         color: {palette.foreground};
     }}
-    .pigmint-seg-btn:checked {{
+    window.pigmint-window .pigmint-seg-btn:checked,
+    window.pigmint-window button.pigmint-seg-btn:checked,
+    window.pigmint-window .linked > button.pigmint-seg-btn:checked {{
         background-image: none;
         background-color: {palette.accent};
         color: {palette.on_accent};
         border-color: {palette.accent_active};
         font-weight: bold;
     }}
-    .pigmint-seg-btn:checked:hover {{
+    window.pigmint-window .pigmint-seg-btn:checked:hover,
+    window.pigmint-window button.pigmint-seg-btn:checked:hover,
+    window.pigmint-window .linked > button.pigmint-seg-btn:checked:hover {{
         background-image: none;
         background-color: {palette.accent_hover};
         color: {palette.on_accent};
@@ -1587,12 +1612,41 @@ class PigmintWindow:
         self._update_gallery_count()
         return True
 
+    @staticmethod
+    def _load_pixbuf_scaled(path: Path, max_w: int, max_h: int) -> Tuple[Optional[object], int, int]:
+        """Load a scaled GdkPixbuf with Pillow fallback (handles WebP on Mint without webp-pixbuf-loader)."""
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), max_w, max_h, True)
+            try:
+                _fmt, orig_w, orig_h = GdkPixbuf.Pixbuf.get_file_info(str(path))
+            except Exception:
+                orig_w, orig_h = pb.get_width(), pb.get_height()
+            return pb, int(orig_w or pb.get_width()), int(orig_h or pb.get_height())
+        except Exception:
+            pass
+        try:
+            from PIL import Image, ImageOps
+
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im)
+                orig_w, orig_h = im.size
+                im.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+                if im.mode not in ("RGB", "RGBA"):
+                    im = im.convert("RGB")
+                has_alpha = im.mode == "RGBA"
+                w, h = im.size
+                rowstride = w * (4 if has_alpha else 3)
+                raw = GLib.Bytes.new(im.tobytes())
+                pb = GdkPixbuf.Pixbuf.new_from_bytes(
+                    raw, GdkPixbuf.Colorspace.RGB, has_alpha, 8, w, h, rowstride
+                )
+                return pb, int(orig_w), int(orig_h)
+        except Exception:
+            return None, 0, 0
+
     def _load_gallery_thumbnails(self, wallpapers: List[Path]) -> None:
         for wp in wallpapers:
-            try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(wp), 204, 124, True)
-            except Exception:
-                pb = None
+            pb, _w, _h = self._load_pixbuf_scaled(wp, 204, 124)
             if pb is None:
                 continue
             try:
@@ -1621,23 +1675,10 @@ class PigmintWindow:
 
     def _load_wallpaper_preview(self, path: Path) -> None:
         self.current_wallpaper = path
-        width = 0
-        height = 0
-        self._preview_pixbuf = None
-        try:
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 1400, 1400, True)
-            self._preview_pixbuf = pb
-            try:
-                _fmt, width, height = GdkPixbuf.Pixbuf.get_file_info(str(path))
-            except Exception:
-                width, height = pb.get_width(), pb.get_height()
-        except Exception:
-            try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 700, 400, True)
-                self._preview_pixbuf = pb
-                width, height = pb.get_width(), pb.get_height()
-            except Exception:
-                self._preview_pixbuf = None
+        pb, width, height = self._load_pixbuf_scaled(path, 1400, 1400)
+        if pb is None:
+            pb, width, height = self._load_pixbuf_scaled(path, 700, 400)
+        self._preview_pixbuf = pb
 
         if width and height:
             self.path_label.set_text(f"{path.name} • {int(width)}×{int(height)}")

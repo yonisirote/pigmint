@@ -161,9 +161,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_prev.add_argument("--accent", default=None)
     p_prev.add_argument("--json", action="store_true")
 
-    # status
+    # status / doctor
     p_status = sub.add_parser("status", help="Show active Pigmint state and target paths")
     p_status.add_argument("--json", action="store_true")
+
+    p_doctor = sub.add_parser("doctor", help="Check Mint desktop environment, helper status, and detected apps")
+    p_doctor.add_argument("--json", action="store_true", help="Print diagnostics as JSON")
 
     # modes
     sub.add_parser("modes", help="List available extraction modes")
@@ -303,6 +306,16 @@ def _run(args: argparse.Namespace) -> int:
         from pigmint.gui import main as gui_main
 
         return gui_main()
+
+    if args.command == "doctor":
+        from pigmint.doctor import format_doctor_report, run_doctor
+
+        report = run_doctor(paths)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(format_doctor_report(report))
+        return 0 if report["ok"] else 1
 
     if args.command == "status":
         state = load_state(paths)

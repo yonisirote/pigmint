@@ -581,13 +581,13 @@ entry, spinbutton {{
     color: {palette.foreground};
     border-color: {palette.border};
 }}
-button:not(.suggested-action):not(.destructive-action):not(.flat) {{
+button:not(.suggested-action):not(.destructive-action):not(.flat):not(:checked) {{
     background-image: none;
     background-color: {palette.card_bg};
     color: {palette.foreground};
     border-color: {palette.border};
 }}
-button:not(.suggested-action):not(.destructive-action):not(.flat):hover {{
+button:not(.suggested-action):not(.destructive-action):not(.flat):not(:checked):hover {{
     background-color: {hover_bg};
 }}
 .nemo-window:not(.nemo-desktop-window) .sidebar,

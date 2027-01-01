@@ -2433,3 +2433,48 @@ def test_antigravity_target_app_plugin_cli_and_reset(
     assert "malformed" in rep_bad.results[0].message.lower()
     assert cli_settings.read_text(encoding="utf-8") == malformed
     assert (plugin_dir / "themes" / "pigmint-light.json").is_file()
+
+
+def test_pigmint_doctor_cli_and_json_report(
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    from pigmint.cli import main as cli_main
+    from pigmint.doctor import format_doctor_report, run_doctor
+
+    sys_themes = tmp_path / "themes"
+    (sys_themes / "Mint-Y").mkdir(parents=True)
+    (sys_themes / "Mint-Y-Dark").mkdir(parents=True)
+    sys_icons = tmp_path / "icons"
+    (sys_icons / "Mint-Y" / "places" / "48").mkdir(parents=True)
+    (isolated_paths.home / ".t3" / "userdata").mkdir(parents=True)
+    (isolated_paths.home / ".gemini" / "config" / "plugins").mkdir(parents=True)
+
+    rep = run_doctor(
+        isolated_paths,
+        system_themes_dir=sys_themes,
+        system_icons_dir=sys_icons,
+        gsettings=fake_gsettings,
+    )
+    assert rep["ok"] is True
+    assert rep["version"] == "1.0.0"
+    apps = {a["name"]: a for a in rep["apps"]}
+    assert apps["t3code"]["detected"] is True
+    assert apps["antigravity"]["detected"] is True
+    text = format_doctor_report(rep)
+    assert "Pigmint Doctor (v1.0.0)" in text
+    assert "Mint-Y & Mint-Y-Dark found" in text
+
+    monkeypatch.setenv("HOME", str(isolated_paths.home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(isolated_paths.config_dir.parent))
+    monkeypatch.setenv("XDG_DATA_HOME", str(isolated_paths.data_dir.parent))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(isolated_paths.cache_dir.parent))
+    rc = cli_main(["doctor", "--json"])
+    assert rc == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["version"] == "1.0.0"
+    assert isinstance(parsed["checks"], list)
+    assert isinstance(parsed["apps"], list)

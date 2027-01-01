@@ -12,6 +12,19 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_BROWSER_POLICY=1
 for arg in "$@"; do
     case "$arg" in
+        -h|--help)
+            cat <<'EOF'
+Usage: ./install.sh [OPTIONS]
+
+Install Pigmint Theme Studio, CLI, Mint launchers, and optional browser policy helper.
+
+Options:
+  --no-browser-policy    Skip installing the sudoers helper for live Helium/Chromium updates
+  --with-browser-policy  Install the browser policy helper (default)
+  -h, --help             Show this help message
+EOF
+            exit 0
+            ;;
         --no-browser-policy)
             INSTALL_BROWSER_POLICY=0
             ;;
@@ -24,6 +37,19 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+MISSING_APT=()
+if ! python3 -c "import gi; gi.require_version('Gtk', '3.0')" >/dev/null 2>&1; then
+    MISSING_APT+=(python3-gi gir1.2-gtk-3.0)
+fi
+if ! command -v dconf >/dev/null 2>&1; then
+    MISSING_APT+=(dconf-cli)
+fi
+if [[ "${#MISSING_APT[@]}" -gt 0 ]]; then
+    echo "Note: optional system packages missing (${MISSING_APT[*]})." >&2
+    echo "      Install them for GTK3 Studio GUI & GNOME Terminal support:" >&2
+    echo "      sudo apt update && sudo apt install -y ${MISSING_APT[*]}" >&2
+fi
 
 if ! python3 -m pip --version >/dev/null 2>&1; then
     echo "Error: python3-pip is not installed." >&2
@@ -126,7 +152,7 @@ EOF
     fi
 fi
 
-echo "Done! Run '${PIGMINT_GUI_BIN}' or '${PIGMINT_BIN} apply /path/to/wallpaper.jpg'."
+echo "Done! Launch Studio with '${PIGMINT_GUI_BIN}', check setup with '${PIGMINT_BIN} doctor', or apply via '${PIGMINT_BIN} apply /path/to/wallpaper.jpg'."
 if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
     echo "Note: Add \$HOME/.local/bin to your PATH to invoke 'pigmint' directly from a terminal."
 fi
