@@ -132,7 +132,7 @@ def cleanup_firefox(home: Path) -> List[str]:
             cleaned.append(str(chrome_dir / "userContent.css"))
         for fname in ("pigmint-chrome.css", "pigmint-content.css"):
             fpath = chrome_dir / fname
-            if fpath.is_file():
+            if fpath.is_file() and not fpath.is_symlink():
                 fpath.unlink()
                 cleaned.append(str(fpath))
     return cleaned
@@ -215,27 +215,30 @@ def _write_managed_policies(ctx: TargetContext, policy_json: str, policy_color: 
         if helper.is_file() and shutil.which("sudo"):
             color_hex = (policy_color or _chromium_policy_color(ctx.palette)).lstrip("#").lower()
             scheme = ctx.palette.mode
-            check = subprocess.run(
-                ["sudo", "-n", "-l", str(helper), color_hex, scheme],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-            if check.returncode == 0:
-                res = subprocess.run(
-                    ["sudo", "-n", str(helper), color_hex, scheme],
+            try:
+                check = subprocess.run(
+                    ["sudo", "-n", "-l", str(helper), color_hex, scheme],
                     capture_output=True,
                     text=True,
-                    timeout=5,
+                    timeout=3,
                     check=False,
                 )
-                if res.returncode == 0:
-                    for pdir in _get_managed_policy_dirs():
-                        target = pdir / "pigmint-color.json"
-                        if pdir.is_dir() and not pdir.is_symlink() and target.is_file():
-                            if str(target) not in updated:
-                                updated.append(str(target))
+                if check.returncode == 0:
+                    res = subprocess.run(
+                        ["sudo", "-n", str(helper), color_hex, scheme],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    if res.returncode == 0:
+                        for pdir in _get_managed_policy_dirs():
+                            target = pdir / "pigmint-color.json"
+                            if pdir.is_dir() and not pdir.is_symlink() and target.is_file():
+                                if str(target) not in updated:
+                                    updated.append(str(target))
+            except (OSError, subprocess.SubprocessError):
+                pass
     return updated
 
 
@@ -243,7 +246,7 @@ def _clear_managed_policies() -> List[str]:
     """Remove pigmint-color.json from managed policy directories on reset."""
     removed: List[str] = []
     existing_dirs = [d for d in _get_managed_policy_dirs() if d.is_dir() and not d.is_symlink()]
-    needs_helper = False
+    helper_targets: List[Path] = []
     for pdir in existing_dirs:
         target = pdir / "pigmint-color.json"
         if not target.exists():
@@ -252,20 +255,25 @@ def _clear_managed_policies() -> List[str]:
             target.unlink(missing_ok=True)
             removed.append(str(target))
         else:
-            needs_helper = True
+            helper_targets.append(target)
 
-    if needs_helper:
+    if helper_targets:
         helper = Path("/usr/local/bin/pigmint-browser-policy")
         if helper.is_file() and shutil.which("sudo"):
-            res = subprocess.run(
-                ["sudo", "-n", str(helper), "--clear"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if res.returncode == 0:
-                removed.extend(str(d / "pigmint-color.json") for d in existing_dirs)
+            try:
+                res = subprocess.run(
+                    ["sudo", "-n", str(helper), "--clear"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    for target in helper_targets:
+                        if str(target) not in removed:
+                            removed.append(str(target))
+            except (OSError, subprocess.SubprocessError):
+                pass
     return removed
 
 
@@ -552,6 +560,7 @@ def apply_chromium(ctx: TargetContext) -> TargetResult:
 def cleanup_chromium(
     paths: PigmintPaths,
     backup_prefs: Optional[Dict[str, Dict[str, Any]]] = None,
+    locked_out: Optional[List[str]] = None,
 ) -> List[str]:
     """Restore Helium/Chromium Preferences, remove unpacked theme, and clear managed policies."""
     cleaned: List[str] = []
@@ -566,6 +575,20 @@ def cleanup_chromium(
         cleaned.append(str(ext_dir))
 
     backup = backup_prefs or {}
+    unlocked_paths = {p for _, p in _iter_chromium_pref_files(paths, skip_locked=True)}
+    if locked_out is not None:
+        for label, pref_path in _iter_chromium_pref_files(paths, skip_locked=False):
+            if pref_path in unlocked_paths:
+                continue
+            try:
+                data = json.loads(pref_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+            browser = data.get("browser") if isinstance(data, dict) else None
+            theme = browser.get("theme") if isinstance(browser, dict) else None
+            if isinstance(theme, dict) and any(k in theme for k in _THEME_PREF_KEYS):
+                locked_out.append(f"{label} Preferences locked ({pref_path.parent.name})")
+
     for _, pref_path in _iter_chromium_pref_files(paths, skip_locked=True):
         key_str = str(pref_path)
         try:

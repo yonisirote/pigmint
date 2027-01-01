@@ -78,8 +78,14 @@ def _print_apply_report(report: object, as_json: bool) -> int:
         }
         print(json.dumps(payload, indent=2))
     else:
+        if report.dry_run:  # type: ignore[attr-defined]
+            verb = "dry-run (would apply)"
+        elif report.skipped:  # type: ignore[attr-defined]
+            verb = "skipped (already active)"
+        else:
+            verb = "applied"
         print(
-            f"Pigmint applied {report.theme_name} ({report.palette.mode}, "  # type: ignore[attr-defined]
+            f"Pigmint {verb} {report.theme_name} ({report.palette.mode}, "  # type: ignore[attr-defined]
             f"accent {report.palette.accent}, fg/bg {report.palette.fg_bg_contrast:.1f}:1)"  # type: ignore[attr-defined]
         )
         for r in report.results:  # type: ignore[attr-defined]

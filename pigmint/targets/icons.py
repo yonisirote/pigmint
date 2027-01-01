@@ -354,7 +354,7 @@ def _detect_folder_hue_band(
                     with Image.open(png_rep) as im:
                         rgba = im.convert("RGBA")
                         if rgba.width > 64 or rgba.height > 64:
-                            rgba.thumbnail((64, 64), Image.Resampling.NEAREST)
+                            rgba.thumbnail((64, 64), getattr(Image, "Resampling", Image).NEAREST)
                         samples: List[Tuple[float, float, float]] = []
                         pixels = rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata()
                         for r, g, b, a in pixels:
@@ -559,8 +559,8 @@ def _recolor_folder_png(
         alpha = rgba.getchannel("A")
         q = rgba.convert("RGB").quantize(
             colors=256,
-            method=Image.Quantize.FASTOCTREE,
-            dither=Image.Dither.NONE,
+            method=getattr(Image, "Quantize", Image).FASTOCTREE,
+            dither=getattr(Image, "Dither", Image).NONE,
         )
         pal = q.getpalette()
         hist = q.histogram()
@@ -996,7 +996,15 @@ def apply_icons(ctx: TargetContext) -> TargetResult:
 
         cache_bin = shutil.which("gtk-update-icon-cache")
         if cache_bin:
-            subprocess.run([cache_bin, "-f", "-q", "-t", str(target_dir)], capture_output=True, timeout=10, check=False)
+            try:
+                subprocess.run(
+                    [cache_bin, "-f", "-q", "-t", str(target_dir)],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
 
     except Exception as exc:
         if stage_dir.exists():

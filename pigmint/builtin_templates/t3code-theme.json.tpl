@@ -13,8 +13,8 @@
     "toolbarControl": "{{ card_bg }}",
     "toolbarControlForeground": "{{ foreground }}",
     "toolbarControlHover": "{{ mix card_bg accent 0.14 }}",
-    "surface": "{{ window_bg }}",
-    "surfaceRaised": "{{ card_bg }}",
+    "surface": "{{ card_bg }}",
+    "surfaceRaised": "{{ dialog_bg }}",
     "surfaceOverlay": "{{ dialog_bg }}",
     "text": "{{ foreground }}",
     "textMuted": "{{ dark_foreground }}",
@@ -31,9 +31,15 @@
     "secondaryLabel": "{{ dark_foreground }}",
     "iconMuted": "{{ muted }}",
     "error": "{{ red }}",
+    "errorForeground": "{{ bright_red }}",
+    "errorSurface": "{{ mix card_bg red 0.18 }}",
     "warning": "{{ orange }}",
+    "warningForeground": "{{ bright_yellow }}",
+    "warningSurface": "{{ mix card_bg orange 0.18 }}",
     "update": "{{ blue }}",
-    "accentSurface": "{{ mix background accent 0.18 }}",
+    "updateForeground": "{{ bright_blue }}",
+    "updateSurface": "{{ mix card_bg blue 0.18 }}",
+    "accentSurface": "{{ mix card_bg accent 0.22 }}",
     "accentSurfaceForeground": "{{ foreground }}",
     "messageSurface": "{{ card_bg }}",
     "messageForeground": "{{ foreground }}",
@@ -42,17 +48,33 @@
     "messageActionHover": "{{ accent_hover }}",
     "codeBackground": "{{ darker_background }}",
     "codeForeground": "{{ foreground }}",
+    "searchMatchBackground": "{{ mix card_bg yellow 0.38 }}",
+    "searchMatchForeground": "{{ foreground }}",
+    "searchMatchActiveBackground": "{{ yellow }}",
+    "searchMatchActiveForeground": "{{ on_accent }}",
     "sidebar": "{{ sidebar_bg }}",
     "sidebarForeground": "{{ foreground }}",
     "sidebarMutedForeground": "{{ dark_foreground }}",
     "sidebarControlSurface": "{{ mix sidebar_bg accent 0.10 }}",
-    "sidebarRowHover": "{{ mix sidebar_bg accent 0.12 }}",
-    "sidebarRowActive": "{{ mix sidebar_bg accent 0.20 }}",
+    "sidebarRowHover": "{{ mix sidebar_bg accent 0.14 }}",
+    "sidebarRowActive": "{{ mix sidebar_bg accent 0.22 }}",
     "sidebarRowSelected": "{{ mix sidebar_bg accent 0.28 }}",
     "sidebarBorder": "{{ border }}",
     "terminalBackground": "{{ background }}",
     "terminalForeground": "{{ foreground }}",
     "terminalCursor": "{{ cursor }}",
-    "terminalSelection": "{{ selection }}"
+    "terminalSelection": "{{ selection }}",
+    "terminalScrollbar": "{{ border }}",
+    "terminalScrollbarHover": "{{ muted }}"
+  },
+  "variants": {
+    "dark": {
+      "canvas": "{{ background }}",
+      "accent": "{{ accent }}"
+    },
+    "light": {
+      "canvas": "{{ background }}",
+      "accent": "{{ accent }}"
+    }
   }
 }

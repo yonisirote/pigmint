@@ -302,7 +302,7 @@ def _sample_image(image_path: str | Path, max_dim: int = 160) -> Tuple[List[_Wei
             if factor >= 2:
                 img = img.reduce(factor)
         # Downscale in the original mode BEFORE converting to RGB to avoid huge memory/CPU spikes.
-        img.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
+        img.thumbnail((max_dim, max_dim), getattr(Image, "Resampling", Image).BILINEAR)
 
         has_alpha = img.mode in ("RGBA", "LA", "PA") or (
             img.mode == "P" and "transparency" in img.info

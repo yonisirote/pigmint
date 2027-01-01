@@ -364,13 +364,22 @@ class WallpaperWatcher:
         if stdbuf:
             cmd = [stdbuf, "-oL", *cmd]
 
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=None,
-            text=True,
-            bufsize=1,
-        )
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=None,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as exc:
+            print(f"[pigmint-watch] Failed to start monitor ({cmd[0]}): {exc}", file=sys.stderr)
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            lock_fh.close()
+            return 1
 
         cond = threading.Condition()
         stop_requested = False

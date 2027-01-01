@@ -1879,13 +1879,13 @@ def test_light_mode_replaces_gtk_dark_css_and_updates_settings_ini_with_reset(
     assert "gtk-application-prefer-dark-theme=0" in gtk3_after
     assert "gtk-application-prefer-dark-theme=0" in gtk4_ini.read_text(encoding="utf-8")
 
-    # Reset restores original gtk-application-prefer-dark-theme=1 in gtk-3.0 and removes key in gtk-4.0
+    # Reset restores original gtk-application-prefer-dark-theme=1 in gtk-3.0 and removes newly-created gtk-4.0 file
     engine.reset()
     gtk3_reset = gtk3_ini.read_text(encoding="utf-8")
     assert "# user gtk3 comment" in gtk3_reset
     assert "gtk-font-name=Ubuntu 10" in gtk3_reset
     assert "gtk-application-prefer-dark-theme=1" in gtk3_reset
-    assert "gtk-application-prefer-dark-theme" not in gtk4_ini.read_text(encoding="utf-8")
+    assert not gtk4_ini.exists()
 
 
 def test_t3code_target_apply_not_detected_malformed_and_reset(
@@ -2478,3 +2478,48 @@ def test_pigmint_doctor_cli_and_json_report(
     assert parsed["version"] == "1.0.0"
     assert isinstance(parsed["checks"], list)
     assert isinstance(parsed["apps"], list)
+
+
+def test_qa_regressions_partial_apply_deleted_wallpaper_load_and_config_field_fallback(
+    sample_wallpapers: dict[str, Path],
+    isolated_paths: PigmintPaths,
+    fake_gsettings: FakeGSettingsClient,
+    tmp_path: Path,
+) -> None:
+    # 1. Single bad numeric field in config.toml preserves other valid fields
+    cfg_path = isolated_paths.config_file
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(
+        'mode = "light"\nicon_base = "Mint-L"\nsurface_tint = "not-a-number"\n',
+        encoding="utf-8",
+    )
+    cfg = PigmintConfig.load(cfg_path)
+    assert cfg.mode == "light"
+    assert cfg.icon_base == "Mint-L"
+    assert cfg.surface_tint == 0.45
+
+    engine = PigmintEngine(
+        paths=isolated_paths,
+        config=PigmintConfig(),
+        gsettings=fake_gsettings,
+        system_themes_dir=tmp_path / "no_themes",
+        system_icons_dir=tmp_path / "no_icons",
+    )
+
+    # 2. Partial apply (--only terminals) does NOT clobber active wallpaper state
+    wp_copy = tmp_path / "ephemeral_wp.png"
+    wp_copy.write_bytes(sample_wallpapers["sunset_cyber"].read_bytes())
+    rep1 = engine.apply(wp_copy, only_targets=("wallpaper", "cinnamon_gtk"))
+    assert rep1.ok
+    engine.save_theme("ephemeral")
+
+    rep_partial = engine.apply(sample_wallpapers["ocean_forest"], only_targets=("terminals",))
+    assert rep_partial.ok
+    state = load_state(isolated_paths)
+    assert state["wallpaper"] == str(wp_copy.resolve())
+
+    # 3. load_theme() still succeeds via saved colors.toml even if the original wallpaper was deleted
+    wp_copy.unlink()
+    rep_loaded = engine.load_theme("ephemeral")
+    assert rep_loaded.ok
+    assert rep_loaded.palette.accent == rep1.palette.accent

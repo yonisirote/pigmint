@@ -18,7 +18,7 @@ Cleanly uninstall Pigmint for the current user.
 
 Options:
   --keep-theme   Do not run `pigmint reset` before uninstalling
-  --purge        Also delete ~/.config/pigmint, ~/.local/share/pigmint, and ~/.cache/pigmint
+  --purge        Also delete Pigmint config, saved themes, state, and cache directories
   -h, --help     Show this help message
 EOF
             exit 0
@@ -34,6 +34,11 @@ EOF
             ;;
     esac
 done
+
+XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
+XDG_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 
 PIGMINT_BIN=""
 if [[ -x "$HOME/.local/bin/pigmint" ]]; then
@@ -63,22 +68,30 @@ fi
 
 echo "Removing launchers, autostart entries, and icon..."
 rm -f \
-    "$HOME/.local/share/applications/pigmint.desktop" \
-    "$HOME/.config/autostart/pigmint-watcher.desktop" \
-    "$HOME/.config/systemd/user/pigmint-watcher.service" \
-    "$HOME/.local/share/icons/hicolor/scalable/apps/pigmint.svg"
+    "${XDG_DATA_DIR}/applications/pigmint.desktop" \
+    "${XDG_CONFIG_DIR}/autostart/pigmint-watcher.desktop" \
+    "${XDG_CONFIG_DIR}/systemd/user/pigmint-watcher.service" \
+    "${XDG_DATA_DIR}/icons/hicolor/scalable/apps/pigmint.svg"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+    update-desktop-database "${XDG_DATA_DIR}/applications" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+    gtk-update-icon-cache -f -t "${XDG_DATA_DIR}/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
-if [[ -f /usr/local/bin/pigmint-browser-policy || -f /etc/sudoers.d/pigmint-browser-policy ]]; then
-    echo "Removing privileged browser policy helper (requires sudo)..."
+if [[ -f /usr/local/bin/pigmint-browser-policy ]]; then
+    if [[ "$KEEP_THEME" -eq 0 ]]; then
+        echo "Clearing managed browser policies..."
+        sudo -n /usr/local/bin/pigmint-browser-policy --clear 2>/dev/null \
+            || sudo /usr/local/bin/pigmint-browser-policy --clear \
+            || echo "Warning: could not clear managed browser policies." >&2
+    else
+        echo "Note: --keep-theme kept managed browser policy files in /etc/*/policies/managed/." >&2
+    fi
+    echo "Removing privileged browser policy helper & sudoers rule (requires sudo)..."
     sudo rm -f /usr/local/bin/pigmint-browser-policy /etc/sudoers.d/pigmint-browser-policy \
-        || echo "Warning: could not remove /usr/local/bin/pigmint-browser-policy; remove it manually with sudo." >&2
+        || echo "Warning: could not remove /usr/local/bin/pigmint-browser-policy or /etc/sudoers.d/pigmint-browser-policy." >&2
 fi
 
 echo "Uninstalling pigmint Python package..."
@@ -89,10 +102,14 @@ fi
 python3 -m pip uninstall "${PIP_UNINSTALL_ARGS[@]}" pigmint >/dev/null 2>&1 || true
 
 if [[ "$PURGE" -eq 1 ]]; then
-    echo "Purging Pigmint config, saved themes, and cache..."
-    rm -rf "$HOME/.config/pigmint" "$HOME/.local/share/pigmint" "$HOME/.cache/pigmint"
+    echo "Purging Pigmint config, saved themes, state, and cache..."
+    rm -rf \
+        "${XDG_CONFIG_DIR}/pigmint" \
+        "${XDG_DATA_DIR}/pigmint" \
+        "${XDG_STATE_DIR}/pigmint" \
+        "${XDG_CACHE_DIR}/pigmint"
 else
-    echo "Preserved your config & saved themes in ~/.config/pigmint and ~/.local/share/pigmint (pass --purge to delete them)."
+    echo "Preserved your config, saved themes, and state in ${XDG_CONFIG_DIR}/pigmint, ${XDG_DATA_DIR}/pigmint, and ${XDG_STATE_DIR}/pigmint (pass --purge to delete them)."
 fi
 
 echo "Pigmint uninstalled."

@@ -170,12 +170,20 @@ def run_doctor(
     if not has_pil:
         recommendations.append("Install Pillow: sudo apt install -y python3-pil")
 
-    has_gi = _has_module("gi")
+    has_gi = False
+    if _has_module("gi"):
+        try:
+            import gi  # type: ignore[import-not-found]
+
+            gi.require_version("Gtk", "3.0")
+            has_gi = True
+        except Exception:
+            has_gi = False
     checks.append(
         {
             "name": "gtk3_gui",
             "status": "ok" if has_gi else "warn",
-            "detail": "PyGObject available" if has_gi else "python3-gi missing (CLI still works)",
+            "detail": "GTK 3.0 & PyGObject available" if has_gi else "python3-gi / gir1.2-gtk-3.0 missing (CLI still works)",
         }
     )
     if not has_gi:

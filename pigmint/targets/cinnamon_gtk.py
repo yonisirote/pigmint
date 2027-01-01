@@ -310,8 +310,8 @@ def remap_png_accent(
         alpha = rgba.getchannel("A")
         q = rgba.convert("RGB").quantize(
             colors=256,
-            method=Image.Quantize.FASTOCTREE,
-            dither=Image.Dither.NONE,
+            method=getattr(Image, "Quantize", Image).FASTOCTREE,
+            dither=getattr(Image, "Dither", Image).NONE,
         )
         pal = q.getpalette()
         hist = q.histogram()
@@ -810,13 +810,23 @@ def cleanup_gtk_settings(
         except (OSError, UnicodeDecodeError):
             continue
         orig_val: Optional[str] = None
+        existed_before = True
         if isinstance(gtk_backup, dict):
             entry = gtk_backup.get(rel)
             if isinstance(entry, dict):
                 raw_val = entry.get("value")
                 orig_val = str(raw_val) if isinstance(raw_val, str) else None
+                if str(entry.get("existed", "true")).lower() == "false":
+                    existed_before = False
         updated = _upsert_ini_setting(raw, "Settings", _PREFER_DARK_KEY, orig_val)
-        if updated != raw:
+        if not existed_before and orig_val is None and updated.strip() in ("", "[Settings]"):
+            if not ini_path.is_symlink():
+                try:
+                    ini_path.unlink()
+                    cleaned.append(str(ini_path))
+                except OSError:
+                    pass
+        elif updated != raw:
             atomic_write_text(ini_path, updated)
             cleaned.append(str(ini_path))
     return cleaned

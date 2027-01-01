@@ -24,10 +24,25 @@ def apply_xed(ctx: TargetContext) -> TargetResult:
         atomic_write_text(dest, rendered)
         written.append(str(dest))
 
-    current_scheme = ctx.gsettings.get("org.x.editor.preferences.editor", "scheme")
+    schema = "org.x.editor.preferences.editor"
+    if not ctx.gsettings.has_schema(schema):
+        return TargetResult(
+            name="xed",
+            status="skipped",
+            message="Wrote pigmint.xml (Xed schema not present)",
+            files_written=written,
+        )
+
+    current_scheme = ctx.gsettings.get(schema, "scheme")
     if current_scheme == "pigmint":
-        ctx.gsettings.set("org.x.editor.preferences.editor", "scheme", "classic")
-    ctx.gsettings.set("org.x.editor.preferences.editor", "scheme", "pigmint")
+        ctx.gsettings.set(schema, "scheme", "classic")
+    if not ctx.gsettings.set(schema, "scheme", "pigmint"):
+        return TargetResult(
+            name="xed",
+            status="failed",
+            message="Wrote pigmint.xml but failed to set Xed scheme",
+            files_written=written,
+        )
     return TargetResult(
         name="xed",
         status="applied",

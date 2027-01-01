@@ -159,9 +159,9 @@ class PigmintConfig:
                 mode=str(raw.get("mode", "auto")),
                 icon_base=icon_base,
                 extract_mode=str(raw.get("extract_mode", "auto")),
-                surface_tint=float(raw.get("surface_tint", 0.45)),
-                saturation=float(raw.get("saturation", 1.0)),
-                hue_shift=float(raw.get("hue_shift", 0.0)),
+                surface_tint=raw.get("surface_tint", 0.45),  # type: ignore[arg-type]
+                saturation=raw.get("saturation", 1.0),  # type: ignore[arg-type]
+                hue_shift=raw.get("hue_shift", 0.0),  # type: ignore[arg-type]
                 watch_debounce_ms=raw.get("watch_debounce_ms", 400),  # type: ignore[arg-type]
                 osc_broadcast=_parse_bool(raw.get("osc_broadcast", False), False),
                 wallpaper_dirs=_clean_str_list(raw.get("wallpaper_dirs")),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import random
 import re
 import shutil
@@ -426,24 +427,29 @@ class PigmintEngine:
 
         ordered_results = [results_map[t] for t in enabled_targets]
         all_ok = all(r.status != "failed" for r in ordered_results)
+        is_partial_apply = only_targets is not None or bool(skip_targets)
+        updates_desktop_state = (not is_partial_apply) or (
+            "wallpaper" in enabled_targets or "cinnamon_gtk" in enabled_targets
+        )
 
         if not dry_run:
             now = datetime.now(timezone.utc).isoformat()
             next_state = dict(state)
             next_state["generation"] = gen
-            next_state["last_apply_ok"] = all_ok
-            next_state["last_attempt_at"] = now
-            next_state["last_attempt_wallpaper"] = palette.wallpaper
-            next_state["failed_targets"] = [
-                result.name for result in ordered_results if result.status == "failed"
-            ]
+            if updates_desktop_state:
+                next_state["last_apply_ok"] = all_ok
+                next_state["last_attempt_at"] = now
+                next_state["last_attempt_wallpaper"] = palette.wallpaper
+                next_state["failed_targets"] = [
+                    result.name for result in ordered_results if result.status == "failed"
+                ]
             if "cinnamon_gtk" in results_map and results_map["cinnamon_gtk"].status == "applied":
                 next_state["active_slot"] = slot
                 next_state["active_theme_name"] = ctx.theme_name
             if "icons" in results_map and results_map["icons"].status == "applied":
                 next_state["active_icon_slot"] = icon_slot
                 next_state["active_icon_theme_name"] = ctx.icon_theme_name
-            if all_ok:
+            if all_ok and updates_desktop_state:
                 next_state.update(
                     {
                         "wallpaper": palette.wallpaper,
@@ -462,7 +468,7 @@ class PigmintEngine:
                     }
                 )
             save_state(self.paths, next_state)
-            if record_history and all_ok:
+            if record_history and all_ok and updates_desktop_state:
                 push_history(
                     self.paths,
                     {
@@ -592,9 +598,6 @@ class PigmintEngine:
 
                     if gt.get("list") is None:
                         _dconf_reset("/org/gnome/terminal/legacy/profiles:/list")
-                        _dconf_reset(
-                            f"/org/gnome/terminal/legacy/profiles:/:{_DEFAULT_GT_FALLBACK_UUID}/"
-                        )
                     else:
                         _dconf_write("/org/gnome/terminal/legacy/profiles:/list", str(gt["list"]))
                     if gt.get("default") is None:
@@ -670,6 +673,7 @@ class PigmintEngine:
                 cleanup_chromium(
                     self.paths,
                     backup.get("chromium") if isinstance(backup, dict) else None,
+                    locked_out=restore_failures,
                 )
             )
             cleaned_files.extend(
@@ -778,40 +782,40 @@ class PigmintEngine:
                 f"Invalid theme name: {name!r}; use letters, numbers, spaces, '-' or '_'"
             )
         dest = self.paths.saved_themes_dir / clean
-        state = load_state(self.paths)
-        if state.get("last_apply_ok") is False:
-            raise RuntimeError(
-                "The last apply did not complete successfully; re-apply a theme before saving it"
-            )
-        if not state.get("applied_at") or not (self.paths.current_dir / "colors.toml").is_file():
-            raise RuntimeError("No active Pigmint theme to save. Run `pigmint apply <wallpaper>` first.")
-        dest.mkdir(parents=True, exist_ok=True)
-        for item in self.paths.current_dir.iterdir():
-            target = dest / item.name
-            if item.is_dir() and not item.is_symlink():
-                if target.exists() or target.is_symlink():
-                    if target.is_dir() and not target.is_symlink():
-                        shutil.rmtree(target)
-                    else:
-                        target.unlink()
-                shutil.copytree(item, target, symlinks=True)
-            elif item.is_file() or item.is_symlink():
-                shutil.copy2(item, target, follow_symlinks=False)
-        pal_dest = dest / "palette.json"
-        if pal_dest.is_file():
-            try:
-                pal_data = json.loads(pal_dest.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                pal_data = None
-            if isinstance(pal_data, dict):
-                state = load_state(self.paths)
-                changed = False
-                for key in ("accent_override", "hue_shift", "icon_base"):
-                    if key in state:
-                        pal_data[key] = state[key]
-                        changed = True
-                if changed:
-                    atomic_write_text(pal_dest, json.dumps(pal_data, indent=2) + "\n")
+        with acquire_lock(self.paths):
+            state = load_state(self.paths)
+            if state.get("last_apply_ok") is False:
+                raise RuntimeError(
+                    "The last apply did not complete successfully; re-apply a theme before saving it"
+                )
+            if not state.get("applied_at") or not (self.paths.current_dir / "colors.toml").is_file():
+                raise RuntimeError("No active Pigmint theme to save. Run `pigmint apply <wallpaper>` first.")
+            dest.mkdir(parents=True, exist_ok=True)
+            for item in self.paths.current_dir.iterdir():
+                target = dest / item.name
+                if item.is_dir() and not item.is_symlink():
+                    if target.exists() or target.is_symlink():
+                        if target.is_dir() and not target.is_symlink():
+                            shutil.rmtree(target)
+                        else:
+                            target.unlink()
+                    shutil.copytree(item, target, symlinks=True)
+                elif item.is_file() or item.is_symlink():
+                    shutil.copy2(item, target, follow_symlinks=False)
+            pal_dest = dest / "palette.json"
+            if pal_dest.is_file():
+                try:
+                    pal_data = json.loads(pal_dest.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError):
+                    pal_data = None
+                if isinstance(pal_data, dict):
+                    changed = False
+                    for key in ("accent_override", "hue_shift", "icon_base"):
+                        if key in state:
+                            pal_data[key] = state[key]
+                            changed = True
+                    if changed:
+                        atomic_write_text(pal_dest, json.dumps(pal_data, indent=2) + "\n")
         return dest
 
     def load_theme(self, name: str) -> ApplyReport:
@@ -836,34 +840,45 @@ class PigmintEngine:
                     meta = loaded
             except (json.JSONDecodeError, OSError):
                 meta = {}
+
+        def _safe_float(val: object, fallback: float) -> float:
+            if val is None or isinstance(val, bool):
+                return fallback
+            try:
+                return float(val)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return fallback
+
         wallpaper = meta.get("wallpaper") or pal.wallpaper
-        surface_tint = meta.get("surface_tint")
-        if surface_tint is None:
-            surface_tint = pal.surface_tint
-        saturation = meta.get("saturation")
-        if saturation is None:
-            saturation = pal.saturation
+        surface_tint = _safe_float(meta.get("surface_tint"), pal.surface_tint)
+        saturation = _safe_float(meta.get("saturation"), pal.saturation)
         if "accent_override" in meta:
             raw_override = meta.get("accent_override")
             accent_override = raw_override if isinstance(raw_override, str) and raw_override else None
         else:
             accent_override = pal.accent
-        raw_hue_shift = meta.get("hue_shift")
-        if raw_hue_shift is None:
-            raw_hue_shift = getattr(pal, "hue_shift", 0.0)
-        hue_shift = float(raw_hue_shift)
+        hue_shift = _safe_float(meta.get("hue_shift"), float(getattr(pal, "hue_shift", 0.0)))
         raw_icon_base = meta.get("icon_base")
         icon_base = raw_icon_base if isinstance(raw_icon_base, str) and raw_icon_base else None
-        return self.apply(
-            wallpaper=str(wallpaper),
-            mode=pal.mode,
-            extract_mode=pal.extract_mode,
-            surface_tint=float(surface_tint),
-            saturation=float(saturation),
+
+        wp_str = str(wallpaper or "").strip()
+        if wp_str and Path(wp_str).expanduser().is_file():
+            return self.apply(
+                wallpaper=wp_str,
+                mode=pal.mode,
+                extract_mode=pal.extract_mode,
+                surface_tint=surface_tint,
+                saturation=saturation,
+                accent_override=accent_override,
+                hue_shift=hue_shift,
+                icon_base=icon_base,
+                set_wallpaper=True,
+            )
+        # Saved wallpaper was moved/deleted: apply the saved colors.toml palette directly instead of crashing
+        return self.apply_palette(
+            palette=pal,
             accent_override=accent_override,
-            hue_shift=hue_shift,
-            icon_base=icon_base,
-            set_wallpaper=True,
+            set_wallpaper=False,
         )
 
     def delete_theme(self, name: str) -> bool:
@@ -960,18 +975,25 @@ class PigmintEngine:
                 seen.add(resolved)
                 candidates.append(resolved)
         for root in search_dirs:
-            if not root.is_dir():
+            try:
+                if not root.is_dir():
+                    continue
+            except OSError:
                 continue
-            for item in root.rglob("*"):
-                if not item.is_file() or item.suffix.lower() not in exts:
-                    continue
-                try:
-                    resolved = item.resolve()
-                except OSError:
-                    continue
-                if resolved not in seen:
-                    seen.add(resolved)
-                    candidates.append(resolved)
+            for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _exc: None):
+                for fname in filenames:
+                    item = Path(dirpath) / fname
+                    if item.suffix.lower() not in exts:
+                        continue
+                    try:
+                        if not item.is_file():
+                            continue
+                        resolved = item.resolve()
+                    except OSError:
+                        continue
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        candidates.append(resolved)
         candidates.sort(key=lambda p: str(p))
         if not candidates:
             locations = [str(path) for path in search_dirs]

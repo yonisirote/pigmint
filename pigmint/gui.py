@@ -1630,7 +1630,7 @@ class PigmintWindow:
             with Image.open(path) as im:
                 im = ImageOps.exif_transpose(im)
                 orig_w, orig_h = im.size
-                im.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+                im.thumbnail((max_w, max_h), getattr(Image, "Resampling", Image).LANCZOS)
                 if im.mode not in ("RGB", "RGBA"):
                     im = im.convert("RGB")
                 has_alpha = im.mode == "RGBA"
@@ -3133,6 +3133,8 @@ class PigmintWindow:
             self._recompute_palette()
 
     def _on_load_theme_done(self, name: str, report: object) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             self._sync_controls_from_state(report)
@@ -3161,6 +3163,8 @@ class PigmintWindow:
         return False
 
     def _on_load_theme_error(self, name: str, message: str) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             self._refresh_saved_themes()
@@ -3303,6 +3307,8 @@ class PigmintWindow:
         apply_error: Optional[str] = None,
         config_error: Optional[str] = None,
     ) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             if apply_error is not None:
@@ -3433,6 +3439,8 @@ class PigmintWindow:
     def _on_import_omarchy_done(
         self, report: object, elapsed_sec: float = 0.0
     ) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             self._sync_controls_from_state(report)
@@ -3454,6 +3462,8 @@ class PigmintWindow:
         return False
 
     def _on_import_omarchy_error(self, message: str) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             self._set_status(f"Import failed: {message}", message)
@@ -3749,6 +3759,8 @@ class PigmintWindow:
         elapsed_sec: Optional[float] = None,
         config_error: Optional[str] = None,
     ) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             theme_name = getattr(report, "theme_name", "theme")
@@ -3785,6 +3797,8 @@ class PigmintWindow:
     def _on_apply_error(
         self, message: str, config_error: Optional[str] = None
     ) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             tooltip = message
@@ -3816,6 +3830,8 @@ class PigmintWindow:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_undo_done(self, report: object) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             if report is None:
@@ -3847,6 +3863,8 @@ class PigmintWindow:
         return False
 
     def _on_undo_error(self, message: str) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             self._set_status(f"Undo failed: {message}")
@@ -3888,6 +3906,8 @@ class PigmintWindow:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_reset_done(self, res: object) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             data = res if isinstance(res, dict) else {}
@@ -3926,6 +3946,8 @@ class PigmintWindow:
         return False
 
     def _on_reset_error(self, message: str) -> bool:
+        if self._destroyed:
+            return False
         try:
             self._set_busy(False)
             self._set_status(f"Reset failed: {message}")

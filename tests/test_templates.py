@@ -134,7 +134,7 @@ def test_builtin_template_fixes(sample_wallpapers: dict[str, Path]) -> None:
     assert ".tab-label" in firefox
 
     kitty = render_named_template("kitty.conf.tpl", pal)
-    assert f"cursor_text_color {pal.on_accent}" in kitty
+    assert f"cursor_text_color {pal.background}" in kitty
 
     alacritty = render_named_template("alacritty.toml.tpl", pal)
-    assert f'text = "{pal.on_accent}"' in alacritty
+    assert f'text = "{pal.background}"' in alacritty

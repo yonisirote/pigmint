@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Desktop Environment",
 ]
 dependencies = [
-    "Pillow>=10.0",
+    "Pillow>=9.0",
     "tomli>=2.0; python_version < '3.11'",
 ]
 

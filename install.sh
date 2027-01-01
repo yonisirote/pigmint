@@ -58,7 +58,8 @@ if ! python3 -m pip --version >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "Installing Pigmint for current user (${USER})..."
+CURRENT_USER="${USER:-$(id -un)}"
+echo "Installing Pigmint for current user (${CURRENT_USER})..."
 PIP_INSTALL_ARGS=(--user)
 if python3 -m pip install --help 2>/dev/null | grep -q -- "--break-system-packages"; then
     PIP_INSTALL_ARGS+=(--break-system-packages)
@@ -103,8 +104,20 @@ Path(dst).write_text("".join(out), encoding="utf-8")
 PYSCRIPT
 }
 
+quote_desktop_arg() {
+    local arg="$1"
+    if [[ "$arg" == *[[:space:]]* ]]; then
+        printf '"%s"' "${arg//\"/\\\"}"
+    else
+        printf '%s' "$arg"
+    fi
+}
+
+PIGMINT_BIN_EXEC="$(quote_desktop_arg "$PIGMINT_BIN")"
+PIGMINT_GUI_BIN_EXEC="$(quote_desktop_arg "$PIGMINT_GUI_BIN")"
+
 safe_replace "$ROOT_DIR/data/pigmint.desktop" "$HOME/.local/share/applications/pigmint.desktop" \
-    '^Exec=pigmint-gui$' "Exec=${PIGMINT_GUI_BIN}"
+    '^Exec=pigmint-gui$' "Exec=${PIGMINT_GUI_BIN_EXEC}"
 
 AUTOSTART_FILE="$HOME/.config/autostart/pigmint-watcher.desktop"
 AUTOSTART_WAS_DISABLED=0
@@ -112,14 +125,14 @@ if [[ -f "$AUTOSTART_FILE" ]] && grep -q '^X-GNOME-Autostart-enabled=false' "$AU
     AUTOSTART_WAS_DISABLED=1
 fi
 safe_replace "$ROOT_DIR/data/pigmint-watcher.desktop" "$AUTOSTART_FILE" \
-    '^Exec=pigmint watch$' "Exec=${PIGMINT_BIN} watch"
+    '^Exec=pigmint watch$' "Exec=${PIGMINT_BIN_EXEC} watch"
 if [[ "$AUTOSTART_WAS_DISABLED" -eq 1 ]]; then
     safe_replace "$AUTOSTART_FILE" "$AUTOSTART_FILE" \
         '^X-GNOME-Autostart-enabled=true$' "X-GNOME-Autostart-enabled=false"
 fi
 
 safe_replace "$ROOT_DIR/data/pigmint-watcher.service" "$HOME/.config/systemd/user/pigmint-watcher.service" \
-    '^ExecStart=.*$' "ExecStart=${PIGMINT_BIN} watch"
+    '^ExecStart=.*$' "ExecStart=${PIGMINT_BIN_EXEC} watch"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$HOME/.local/share/applications" || true
@@ -133,7 +146,7 @@ if [[ "$INSTALL_BROWSER_POLICY" -eq 1 ]]; then
         TMP_SUDOERS="$(mktemp)"
         trap 'rm -f "$TMP_SUDOERS"' EXIT
         cat > "$TMP_SUDOERS" <<EOF
-${USER} ALL=(root) NOPASSWD: /usr/local/bin/pigmint-browser-policy [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] dark, /usr/local/bin/pigmint-browser-policy [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] light, /usr/local/bin/pigmint-browser-policy --clear
+${CURRENT_USER} ALL=(root) NOPASSWD: /usr/local/bin/pigmint-browser-policy [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] dark, /usr/local/bin/pigmint-browser-policy [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] light, /usr/local/bin/pigmint-browser-policy --clear
 EOF
         if sudo visudo -cf "$TMP_SUDOERS" >/dev/null \
             && sudo install -m 0440 -o root -g root "$TMP_SUDOERS" /etc/sudoers.d/pigmint-browser-policy; then

@@ -145,7 +145,9 @@ def _configure_gnome_terminal(ctx: TargetContext) -> str:
             f"palette=[{pal_list}]",
         ]
     )
-    g.dconf_load(base, "\n".join(dconf_lines) + "\n")
+    ok = g.dconf_load(base, "\n".join(dconf_lines) + "\n")
+    if not ok:
+        return f"gnome-terminal:{target_uuid} (dconf failed)"
     return f"gnome-terminal:{target_uuid}"
 
 
@@ -222,9 +224,37 @@ def _wire_alacritty_import(cfg_path: Path, import_value: str) -> bool:
         elif inner.rstrip().endswith(","):
             new_inner = f"{inner.rstrip()} {entry}"
         elif "\n" in inner:
-            leading_ws = re.match(r"^[ \t]*", inner.splitlines()[-1])
+            lines = inner.rstrip().splitlines()
+            last = lines[-1] if lines else ""
+            leading_ws = re.match(r"^[ \t]*", last)
             indent = leading_ws.group(0) if leading_ws else ""
-            new_inner = f"{inner.rstrip()},\n{indent}{entry}\n"
+            # Insert comma before any trailing inline `# comment` on the last entry line
+            in_str = False
+            esc = False
+            comment_pos = -1
+            for idx_c, ch in enumerate(last):
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif ch == "\\":
+                        esc = True
+                    elif ch == '"':
+                        in_str = False
+                elif ch == '"':
+                    in_str = True
+                elif ch == "#":
+                    comment_pos = idx_c
+                    break
+            if comment_pos != -1:
+                before_comment = last[:comment_pos].rstrip()
+                comment_tail = last[comment_pos:]
+                sep_comma = "" if before_comment.endswith(",") else ","
+                lines[-1] = f"{before_comment}{sep_comma} {comment_tail}"
+                prefix_block = "\n".join(lines)
+                new_inner = f"{prefix_block}\n{indent}{entry}\n"
+            else:
+                sep_comma = "" if last.rstrip().endswith(",") else ","
+                new_inner = f"{inner.rstrip()}{sep_comma}\n{indent}{entry}\n"
         else:
             new_inner = f"{inner.rstrip()}, {entry}"
         updated_body = (
@@ -316,6 +346,8 @@ def apply_terminals(ctx: TargetContext) -> TargetResult:
             ("10", ctx.palette.foreground),
             ("11", ctx.palette.background),
             ("12", ctx.palette.cursor),
+            ("17", ctx.palette.selection_background),
+            ("19", ctx.palette.selection_foreground),
             *[(f"4;{i}", getattr(ctx.palette, f"color{i}")) for i in range(16)],
         ]
     )
@@ -396,6 +428,8 @@ def apply_terminals(ctx: TargetContext) -> TargetResult:
                     import_val = _alacritty_import_value(app_dest, ctx.paths.home)
                     if _wire_alacritty_import(alacritty_cfg, import_val):
                         written.append(str(alacritty_cfg))
+                        alacritty_updated = True
+                else:
                     alacritty_updated = True
         elif shutil.which(binary) or app_dest.parent.exists():
             atomic_write_text(app_dest, rendered)
@@ -453,7 +487,7 @@ def cleanup_ghostty(xdg_config: Path, home: Path | None = None) -> List[str]:
             if remove_marked_block(cfg_path, start_marker=_GHOSTTY_START, end_marker=_GHOSTTY_END):
                 cleaned.append(str(cfg_path))
         theme_file = ghostty_dir / "themes" / "pigmint"
-        if theme_file.is_file():
+        if theme_file.is_file() and not theme_file.is_symlink():
             theme_file.unlink()
             cleaned.append(str(theme_file))
     if cleaned:

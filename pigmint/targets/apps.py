@@ -470,10 +470,6 @@ def apply_vscode(ctx: TargetContext) -> TargetResult:
             continue
 
         ext_base.mkdir(parents=True, exist_ok=True)
-        for old in ext_base.glob(f"{_EXT_ID}-*"):
-            if old.is_dir() and not old.is_symlink() and old.name != f"{_EXT_ID}-{version}":
-                shutil.rmtree(old, ignore_errors=True)
-
         ext_dir = ext_base / f"{_EXT_ID}-{version}"
         (ext_dir / "themes").mkdir(parents=True, exist_ok=True)
         theme_dest = ext_dir / "themes" / "pigmint-color-theme.json"
@@ -499,7 +495,14 @@ def apply_vscode(ctx: TargetContext) -> TargetResult:
             },
         }
         atomic_write_text(ext_dir / "package.json", json.dumps(pkg_json, indent=2) + "\n")
-        _register_vscode_extension(ext_dir, _EXT_ID, version)
+        if not _register_vscode_extension(ext_dir, _EXT_ID, version):
+            skipped_settings.append(binary)
+            continue
+
+        for old in ext_base.glob(f"{_EXT_ID}-*"):
+            if old.is_dir() and not old.is_symlink() and old.name != f"{_EXT_ID}-{version}":
+                shutil.rmtree(old, ignore_errors=True)
+
         written.extend([str(theme_dest), str(ext_dir / "package.json")])
 
         if _update_jsonc_color_theme(settings_path, "Pigmint"):
@@ -651,6 +654,20 @@ def _discover_obsidian_vaults(xdg_config: Path) -> List[Path]:
     return vaults
 
 
+def _strip_btop_value(raw_rhs: str) -> str:
+    """Extract the unquoted color_theme value from a btop.conf RHS, ignoring inline # comments."""
+    val = raw_rhs.strip()
+    if val.startswith(('"', "'")):
+        quote = val[0]
+        end = val.find(quote, 1)
+        if end != -1:
+            return val[1:end]
+    hash_idx = val.find("#")
+    if hash_idx != -1:
+        val = val[:hash_idx].strip()
+    return val.strip('"\'')
+
+
 def _update_btop_conf(btop_conf: Path, theme_path: Path) -> bool:
     if not btop_conf.is_file():
         return False
@@ -658,7 +675,7 @@ def _update_btop_conf(btop_conf: Path, theme_path: Path) -> bool:
     new_line = f'color_theme = "{theme_path}"'
     match = _BTOP_THEME_LINE_RE.search(raw)
     if match:
-        if match.group(2).strip().strip('"\'') == str(theme_path):
+        if _strip_btop_value(match.group(2)) == str(theme_path):
             return False
         updated = raw[: match.start()] + new_line + raw[match.end() :]
     else:
@@ -675,7 +692,7 @@ def _restore_btop_conf(btop_conf: Path, saved: Optional[Dict[str, object]], them
     match = _BTOP_THEME_LINE_RE.search(raw)
     if not match:
         return False
-    current_val = match.group(2).strip().strip('"\'')
+    current_val = _strip_btop_value(match.group(2))
     if current_val != str(theme_path) and not current_val.endswith("/btop/themes/pigmint.theme"):
         return False
     if saved and saved.get("existed") and isinstance(saved.get("line"), str):
@@ -778,8 +795,12 @@ def apply_apps(ctx: TargetContext) -> TargetResult:
             written.append(str(qt_dest))
             qt_conf = xdg_config / qt_dir / f"{qt_dir}.conf"
             if qt_conf.is_file():
+                try:
+                    raw_qt = qt_conf.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
                 updated_qt = _set_ini_section_keys(
-                    qt_conf.read_text(encoding="utf-8"),
+                    raw_qt,
                     "Appearance",
                     {"custom_palette": "true", "color_scheme_path": str(qt_dest)},
                 )
@@ -851,7 +872,10 @@ def cleanup_apps(paths: PigmintPaths, apps_backup: Optional[Dict[str, object]] =
         qt_theme = xdg_config / qt_name / "colors" / "pigmint.conf"
         if not qt_conf.is_file():
             continue
-        raw = qt_conf.read_text(encoding="utf-8")
+        try:
+            raw = qt_conf.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
         cur_scheme = _get_ini_section_key(raw, "Appearance", "color_scheme_path")
         if cur_scheme and (cur_scheme == str(qt_theme) or cur_scheme.endswith(f"/{qt_name}/colors/pigmint.conf")):
             saved_keys = qt_backup.get(qt_name) if isinstance(qt_backup.get(qt_name), dict) else {}
