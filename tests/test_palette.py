@@ -620,3 +620,40 @@ def test_omarchy_vibe_tinted_foreground_and_airy_dark_surface_range() -> None:
         col = getattr(light_warm, role)
         assert contrast_ratio(col, light_warm.background) >= 4.5
         assert rgb_to_oklch(hex_to_rgb(col))[1] >= 0.085
+
+    # 4. Light-mode darkened yellows warm toward rich antique gold instead of muddy olive
+    sunflower_light = build_palette_from_colors(accent="#f5c400", background_seed="#fef9e2", mode="light")
+    _, _, acc_h = rgb_to_oklch(hex_to_rgb(sunflower_light.accent))
+    _, _, yel_h = rgb_to_oklch(hex_to_rgb(sunflower_light.yellow))
+    assert 68.0 <= acc_h <= 88.0
+    assert 68.0 <= yel_h <= 83.0
+    assert contrast_ratio(sunflower_light.yellow, sunflower_light.background) >= 4.5
+
+
+def test_achromatic_all_extract_modes_and_monochrome_single_hue_harmony(tmp_path: Path) -> None:
+    """Grayscale wallpapers stay neutral across ALL extract modes; monochrome mode unifies surface hue."""
+    from pigmint.oklab import hex_to_rgb, rgb_to_oklch
+    from pigmint.palette import EXTRACT_MODES, _hue_dist
+
+    bw = Image.new("RGB", (120, 80), (18, 18, 18))
+    bw_path = tmp_path / "pure_bw.png"
+    bw.save(bw_path)
+    for em in EXTRACT_MODES:
+        pal = extract_palette(bw_path, mode="dark", extract_mode=em)
+        _, bg_c, _ = rgb_to_oklch(hex_to_rgb(pal.background))
+        _, acc_c, _ = rgb_to_oklch(hex_to_rgb(pal.accent))
+        assert bg_c < 0.006, f"{em} invented surface tint on B&W: {pal.background}"
+        assert acc_c < 0.015, f"{em} invented chromatic accent on B&W: {pal.accent}"
+
+    # Two-tone wallpaper (blue sky + orange horizon) in monochrome mode stays tonal single-hue
+    twotone = Image.new("RGB", (160, 100), (28, 48, 108))
+    for y in range(60, 100):
+        for x in range(160):
+            twotone.putpixel((x, y), (235, 138, 54))
+    tt_path = tmp_path / "dusk_twotone.png"
+    twotone.save(tt_path)
+    mono = extract_palette(tt_path, mode="dark", extract_mode="monochrome")
+    _, bg_c, bg_h = rgb_to_oklch(hex_to_rgb(mono.background))
+    _, _, acc_h = rgb_to_oklch(hex_to_rgb(mono.accent))
+    assert bg_c <= 0.015
+    assert _hue_dist(bg_h, acc_h) <= 12.0

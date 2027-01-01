@@ -567,6 +567,18 @@ def _score_accent_cluster(
     return area_factor * ((C + 0.012) ** 1.45) * lightness_fit * distinct_bonus
 
 
+def _warm_dark_yellow_hue(L: float, C: float, H: float) -> float:
+    """Apply Bezold-Brücke hue warming so darkened yellows in light mode become rich antique gold
+    instead of muddy olive-green (H ~ 84°-114° at L < 0.70)."""
+    if L >= 0.70 or C < 0.03 or not (82.0 <= H <= 114.0):
+        return H
+    depth = min(1.0, (0.70 - L) / 0.24)
+    # Taper smoothly at band edges (82° and 114°) so adjacent orange/green hues remain continuous
+    edge = min((H - 82.0) / 10.0, (114.0 - H) / 12.0, 1.0)
+    target_h = 74.0
+    return H + (target_h - H) * (0.78 * depth * max(0.0, edge))
+
+
 def _apply_extract_style(
     hex_color: str,
     extract_mode: str,
@@ -578,9 +590,10 @@ def _apply_extract_style(
     """Shape an accent color according to the requested extraction mode & saturation."""
     L, C, H = rgb_to_oklch(hex_to_rgb(hex_color))
 
-    # True monochrome/grayscale wallpapers (e.g. matte-black, B&W photography) must stay sleek
-    # titanium/graphite instead of magnifying 0.001 compression noise at H=0° into phantom pink.
-    if achromatic_source and extract_mode in ("auto", "pastel", "muted", "material", "monochrome"):
+    # True monochrome/grayscale wallpapers (e.g. matte-black, B&W photography) have no hue in any
+    # automatic extract mode — keep sleek titanium/graphite instead of magnifying 0.000 noise at H=0°
+    # into phantom pink/burgundy.
+    if achromatic_source:
         neutral_h = H if C >= 0.008 else 250.0
         neutral_c = min(0.012, max(0.006, C * 0.5 * saturation))
         neutral_l = 0.78 if is_dark else 0.36
@@ -608,6 +621,9 @@ def _apply_extract_style(
         C = min(0.23, max(min_c, C))
         # Keep dark accents above L=0.62 so mid-dark greens/blues avoid the 4.5:1 contrast saddle
         L = max(0.62, min(0.76, L)) if is_dark else max(0.38, min(0.54, L))
+
+    if not is_dark:
+        H = _warm_dark_yellow_hue(L, C, H)
 
     return rgb_to_hex(oklch_to_rgb((L, C, H)))
 
@@ -700,12 +716,15 @@ def _build_ansi_palette(
                 break
 
         chroma = base_chroma * (0.58 if name == "brown" else 1.0)
-        base_hex = rgb_to_hex(oklch_to_rgb((target_L, chroma, chosen_h)))
+        slot_h = _warm_dark_yellow_hue(target_L, chroma, chosen_h) if (not is_dark and name == "yellow") else chosen_h
+        base_hex = rgb_to_hex(oklch_to_rgb((target_L, chroma, slot_h)))
         base_hex = ensure_contrast(base_hex, background, min_ratio=min_ansi_contrast, prefer_lighter=is_dark)
         semantics[name] = base_hex
 
         if name not in ("orange", "brown"):
-            br_hex = rgb_to_hex(oklch_to_rgb((bright_L, min(0.24, chroma * 1.15), chosen_h)))
+            br_c = min(0.24, chroma * 1.15)
+            br_h = _warm_dark_yellow_hue(bright_L, br_c, chosen_h) if (not is_dark and name == "yellow") else chosen_h
+            br_hex = rgb_to_hex(oklch_to_rgb((bright_L, br_c, br_h)))
             br_hex = ensure_contrast(br_hex, background, min_ratio=min_ansi_contrast, prefer_lighter=is_dark)
             brights[f"bright_{name}"] = br_hex
 
@@ -1038,9 +1057,15 @@ def build_palette_from_colors(
     L_seed, C_seed, H_bg = rgb_to_oklch(hex_to_rgb(background_seed))
     _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent))
 
-    # If background seed is essentially gray, inherit subtle hue from accent only when accent is chromatic
+    # If background seed is essentially gray, inherit subtle hue from accent only when accent is chromatic.
+    # In explicit `monochrome` mode, unify surface hue with the accent hue and keep chroma understated
+    # so two-tone wallpapers (e.g. blue sky + orange sun) become true single-hue monochrome.
     is_achromatic_theme = C_seed < 0.015 and C_acc < 0.025
-    surface_hue = H_bg if C_seed >= 0.015 else (H_acc if C_acc >= 0.025 else 250.0)
+    if extract_mode == "monochrome":
+        surface_hue = H_acc if C_acc >= 0.010 else (H_bg if C_seed >= 0.015 else 250.0)
+    else:
+        surface_hue = H_bg if C_seed >= 0.015 else (H_acc if C_acc >= 0.025 else 250.0)
+
     # Adapt surface chroma to BOTH user tint slider and the wallpaper's actual backdrop richness,
     # while keeping genuine monochrome wallpapers clean neutral graphite/alabaster.
     if is_achromatic_theme:
@@ -1051,6 +1076,8 @@ def build_palette_from_colors(
             0.054,
             (0.004 + (0.028 + ambient_chroma_boost) * tint) * max(0.3, min(1.3, sat)),
         )
+        if extract_mode == "monochrome":
+            surface_chroma = min(0.014, surface_chroma)
 
     if is_dark:
         # Omarchy-calibrated adaptive dark surface band (L ≈ 0.198–0.285):
@@ -1129,6 +1156,16 @@ def build_palette_from_colors(
 
     # Ensure accent stands out clearly against background (at least 3.2:1 UI contrast)
     accent = ensure_contrast(accent, background, min_ratio=3.4, prefer_lighter=is_dark)
+    if not is_dark:
+        aL, aC, aH = rgb_to_oklch(hex_to_rgb(accent))
+        warmed_h = _warm_dark_yellow_hue(aL, aC, aH)
+        if abs(warmed_h - aH) > 0.5:
+            accent = ensure_contrast(
+                rgb_to_hex(oklch_to_rgb((aL, aC, warmed_h))),
+                background,
+                min_ratio=3.4,
+                prefer_lighter=False,
+            )
     primary, secondary, tertiary = _pick_harmonious_accents(accent, clusters, extract_mode, sat, is_dark)
     secondary = ensure_contrast(secondary, background, min_ratio=3.2, prefer_lighter=is_dark)
     tertiary = ensure_contrast(tertiary, background, min_ratio=3.2, prefer_lighter=is_dark)
