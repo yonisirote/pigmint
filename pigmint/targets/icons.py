@@ -31,7 +31,7 @@ _MINT_REF_L = 0.68
 _NON_MINT_HUE_HALF_WIDTH = 55.0
 _GENERIC_INHERIT_FALLBACKS = frozenset({"Adwaita", "gnome", "hicolor", "Mint-Y"})
 
-_ICON_CACHE_VERSION = "v3"
+_ICON_CACHE_VERSION = "v4"
 _MAX_CACHED_ICONS = 8
 _EXCLUDED_ICON_CACHE_FILES = frozenset({"index.theme", "icon-theme.cache"})
 
@@ -532,7 +532,8 @@ def _recolor_rgb_in_band(
     L, C, H = rgb_to_oklch(rgb)
     if _hue_in_band(H, hue_band) and C >= 0.025:
         new_L = max(0.14, min(0.92, L_body + (L - ref_l) * 0.85))
-        new_C = max(0.02, min(0.24, C_body * (0.55 + 0.45 * min(1.3, C / 0.14))))
+        scaled_C = C_body * (0.55 + 0.45 * min(1.3, C / 0.14))
+        new_C = min(0.24, scaled_C) if C_body < 0.02 else max(0.02, min(0.24, scaled_C))
         return oklch_to_rgb((new_L, new_C, H_body))
     return rgb
 

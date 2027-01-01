@@ -38,7 +38,7 @@ _INI_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
 _INI_KV_RE = re.compile(r"^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*)$")
 
 _MINT_GREEN_BASE_L = 0.725
-_THEME_CACHE_VERSION = "v4"
+_THEME_CACHE_VERSION = "v5"
 _MAX_CACHED_THEMES = 8
 _EXCLUDED_CACHE_FILES = frozenset({"index.theme"})
 
@@ -185,7 +185,8 @@ def _remap_rgb_token(
         delta_L = L - _MINT_GREEN_BASE_L
         new_L = max(0.22, min(0.86, L_acc + delta_L * 0.55))
         new_L = min(new_L, L_acc + 0.07)
-        new_C = max(0.03, min(0.26, C_acc * (0.85 + 0.18 * min(1.15, C / 0.13))))
+        scaled_C = C_acc * (0.85 + 0.18 * min(1.15, C / 0.13))
+        new_C = min(0.26, scaled_C) if C_acc < 0.03 else max(0.03, min(0.26, scaled_C))
         return oklch_to_rgb((new_L, new_C, H_acc))
 
     # 2. Neutral grays (surfaces, panels, borders, text): align lightness and tint hue
@@ -210,7 +211,7 @@ def _remap_rgb_token(
                 w = 0.0
             new_L = max(0.06, min(0.995, L + shift * w))
 
-        if palette.surface_tint > 0.01:
+        if palette.surface_tint > 0.01 and bg_lch[1] >= 0.005:
             tint_chroma = min(0.054, max(bg_lch[1], palette.surface_tint * 0.032))
             if palette.mode == "light":
                 tint_chroma *= 0.60

@@ -128,7 +128,7 @@
         "syntax": {
           "attribute": { "color": "{{ cyan }}" },
           "boolean": { "color": "{{ orange }}" },
-          "comment": { "color": "{{ dark_foreground }}", "font_style": "italic" },
+          "comment": { "color": "{{ muted }}", "font_style": "italic" },
           "comment.doc": { "color": "{{ muted }}", "font_style": "italic" },
           "constant": { "color": "{{ orange }}" },
           "constructor": { "color": "{{ yellow }}" },

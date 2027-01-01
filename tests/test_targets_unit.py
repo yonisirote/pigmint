@@ -1703,7 +1703,7 @@ def test_humanity_dark_merges_inherited_places_and_dereferences_external_symlink
     # External symlink pointing outside size_dir to parent theme's 48px folder.svg
     (humanity_dark / "places" / "22" / "folder.svg").symlink_to("../../../Humanity/places/48/folder.svg")
 
-    assert _ICON_CACHE_VERSION == "v3"
+    assert _ICON_CACHE_VERSION == "v4"
     assert _read_theme_inherits(humanity_dark) == ["Humanity", "hicolor"]
     merged_dirs = _collect_inherited_places_dirs("Humanity-Dark", [sys_icons])
     assert merged_dirs == [humanity / "places", humanity_dark / "places"]
@@ -1767,7 +1767,7 @@ def test_dark_mode_surface_and_mint_green_brightness_alignment(
     from pigmint.targets.cinnamon_gtk import _MINT_GREEN_BASE_L, _THEME_CACHE_VERSION
 
     assert _MINT_GREEN_BASE_L == 0.725
-    assert _THEME_CACHE_VERSION == "v4"
+    assert _THEME_CACHE_VERSION == "v5"
 
     pal = extract_palette(sample_wallpapers["sunset_cyber"], mode="dark", accent_override="#3d7bff")
     acc_l = rgb_to_oklch(hex_to_rgb(pal.accent))[0]

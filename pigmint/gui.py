@@ -1919,8 +1919,8 @@ class PigmintWindow:
         self._set_hex_source(cr, window_bg)
         cr.rectangle(bx, by, bw, bh)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
-        # Tab bar
-        self._set_hex_source(cr, _mix_hex(header_bg, accent, 0.16))
+        # Tab bar (match calibrated Chromium/Firefox header surface without mixing complementary accent)
+        self._set_hex_source(cr, header_bg)
         cr.rectangle(bx, by, bw, 18.0)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         _rounded_rect_path(cr, bx + 5.0, by + 3.5, 62.0, 14.5, 3.5)  # type: ignore[arg-type]
@@ -2330,8 +2330,8 @@ class PigmintWindow:
         cr.rectangle(0.0, 0.0, width, height)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
 
-        # Top tab strip
-        self._set_hex_source(cr, _mix_hex(header_bg, accent, 0.14))
+        # Top tab strip (match calibrated Chromium/Firefox header surface without mixing complementary accent)
+        self._set_hex_source(cr, header_bg)
         cr.rectangle(0.0, 0.0, width, 26.0 * s)  # type: ignore[attr-defined]
         cr.fill()  # type: ignore[attr-defined]
         # Active tab

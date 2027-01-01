@@ -182,14 +182,17 @@ def _chromium_policy_color(palette: Palette) -> str:
     if palette.mode == "dark":
         L, C, H = rgb_to_oklch(hex_to_rgb(palette.background))
         L = max(0.22, min(0.255, L))
-        # Calm chroma so Chromium's HSL toolbar lift stays refined instead of oversaturating
-        C = min(0.020, max(0.008, C * 0.58)) if palette.surface_tint > 0.05 else min(0.006, C)
+        # Keep true monochrome wallpapers neutral graphite; calm chroma on colored wallpapers so
+        # Chromium's HSL toolbar lift stays refined instead of oversaturating.
+        if C < 0.006 or palette.surface_tint <= 0.05:
+            C = min(0.004, C)
+        else:
+            C = min(0.020, max(0.008, C * 0.58))
         return rgb_to_hex(oklch_to_rgb((L, C, H)))
 
-    blended = mix_oklab(palette.header_bg, palette.accent, 0.06)
-    L, C, H = rgb_to_oklch(hex_to_rgb(blended))
+    L, C, H = rgb_to_oklch(hex_to_rgb(palette.header_bg))
     L = max(0.92, min(0.96, L))
-    C = min(0.022, C)
+    C = min(0.020, C) if C >= 0.006 else min(0.004, C)
     return rgb_to_hex(oklch_to_rgb((L, C, H)))
 
 

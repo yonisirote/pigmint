@@ -475,28 +475,63 @@ def _hue_dist(h1: float, h2: float) -> float:
 
 
 def _select_ambient_backdrop(clusters: List[Tuple[OKLab, float, float]], is_dark: bool) -> str:
-    """Pick the wallpaper's dominant atmospheric backdrop cluster by area and calmness."""
+    """Pick the wallpaper's dominant atmospheric backdrop cluster via hue-cohesive area scoring.
+
+    Smooth sky/mist gradients are often split into 4-6 separate median-cut buckets while a single
+    flat shadow or muddy dirt patch stays in one bucket. Aggregating neighbor area within 36°
+    hue and 0.24 lightness lets cohesive atmospheric regions (e.g. emerald mist, alpine blue sky,
+    twilight clouds) win over fragmented dark silhouettes.
+    """
     if not clusters:
         return "#1e2030" if is_dark else "#f2f4f8"
 
-    def _backdrop_score(item: Tuple[OKLab, float, float]) -> float:
-        lab, _w, area = item
-        L, a, b = lab
+    lch_list: List[Tuple[float, float, float, float]] = []
+    for (L, a, b), _w, area in clusters:
         C = math.hypot(a, b)
-        # Prefer broad backdrop regions over small hyper-saturated neon/sun accents
-        calmness = 1.0 / (1.0 + max(0.0, C - 0.11) * 8.0)
-        if is_dark:
-            # Favor dark-to-mid atmospheric regions (sky, buildings, forest, shadow) over bright glare
-            tone_fit = 1.0 if L <= 0.52 else max(0.18, 1.0 - (L - 0.52) * 1.9)
-            if L < 0.08:
-                tone_fit *= 0.45
-        else:
-            # Favor mid-to-light atmospheric regions over dark silhouettes
-            tone_fit = 1.0 if L >= 0.48 else max(0.20, 1.0 - (0.48 - L) * 1.7)
-        return area * calmness * tone_fit
+        H = (math.degrees(math.atan2(b, a))) % 360.0
+        lch_list.append((L, C, H, area))
 
-    best_lab = max(clusters, key=_backdrop_score)[0]
-    return rgb_to_hex(oklab_to_rgb(best_lab))
+    has_chromatic_atmosphere = any(
+        (0.15 <= L <= 0.62 if is_dark else 0.42 <= L <= 0.92) and C >= 0.025
+        for L, C, _H, _area in lch_list
+    )
+
+    def _backdrop_score(idx: int) -> float:
+        L, C, H, area = lch_list[idx]
+        # Aggregate nearby cohesive atmospheric clusters so split gradients reinforce each other
+        cohesive_area = area
+        for j, (Lj, Cj, Hj, areaj) in enumerate(lch_list):
+            if j == idx:
+                continue
+            dl = abs(L - Lj)
+            if dl > 0.24:
+                continue
+            if C >= 0.018 and Cj >= 0.018:
+                dh = _hue_dist(H, Hj)
+                if dh <= 36.0:
+                    sim = (1.0 - dh / 36.0) * (1.0 - dl / 0.24)
+                    cohesive_area += areaj * (0.65 * sim)
+            elif C < 0.018 and Cj < 0.018:
+                cohesive_area += areaj * (0.45 * (1.0 - dl / 0.24))
+
+        # Prefer broad atmospheric regions over hyper-saturated neon/sun highlights
+        calmness = 1.0 / (1.0 + max(0.0, C - 0.12) * 8.0)
+        if is_dark:
+            tone_fit = 1.0 if L <= 0.56 else max(0.18, 1.0 - (L - 0.56) * 1.8)
+            # Down-weight flat black silhouettes when real colored atmosphere exists
+            if has_chromatic_atmosphere and L < 0.17 and C < 0.015:
+                tone_fit *= 0.32
+            elif L < 0.08:
+                tone_fit *= 0.45
+            # Modest preference for atmospheric hue over muddy gray-brown rocks when both exist
+            chroma_presence = 1.0 + min(0.55, C * 5.0)
+        else:
+            tone_fit = 1.0 if L >= 0.48 else max(0.20, 1.0 - (0.48 - L) * 1.7)
+            chroma_presence = 1.0 + min(0.25, C * 2.5)
+        return cohesive_area * calmness * tone_fit * chroma_presence
+
+    best_idx = max(range(len(clusters)), key=_backdrop_score)
+    return rgb_to_hex(oklab_to_rgb(clusters[best_idx][0]))
 
 
 def _score_accent_cluster(
@@ -532,29 +567,47 @@ def _score_accent_cluster(
     return area_factor * ((C + 0.012) ** 1.45) * lightness_fit * distinct_bonus
 
 
-def _apply_extract_style(hex_color: str, extract_mode: str, saturation: float, is_dark: bool) -> str:
+def _apply_extract_style(
+    hex_color: str,
+    extract_mode: str,
+    saturation: float,
+    is_dark: bool,
+    *,
+    achromatic_source: bool = False,
+) -> str:
     """Shape an accent color according to the requested extraction mode & saturation."""
     L, C, H = rgb_to_oklch(hex_to_rgb(hex_color))
+
+    # True monochrome/grayscale wallpapers (e.g. matte-black, B&W photography) must stay sleek
+    # titanium/graphite instead of magnifying 0.001 compression noise at H=0° into phantom pink.
+    if achromatic_source and extract_mode in ("auto", "pastel", "muted", "material", "monochrome"):
+        neutral_h = H if C >= 0.008 else 250.0
+        neutral_c = min(0.012, max(0.006, C * 0.5 * saturation))
+        neutral_l = 0.78 if is_dark else 0.36
+        return rgb_to_hex(oklch_to_rgb((neutral_l, neutral_c, neutral_h)))
+
     C = max(0.03, C * saturation)
 
     if extract_mode == "vibrant":
         C = min(0.27, max(C * 1.25, 0.14))
-        L = 0.68 if is_dark else 0.52
+        L = 0.69 if is_dark else 0.50
     elif extract_mode == "pastel":
         C = min(0.14, max(0.06, C * 0.75))
-        L = 0.78 if is_dark else 0.60
+        L = 0.78 if is_dark else 0.58
     elif extract_mode == "muted":
         C = min(0.11, max(0.04, C * 0.62))
-        L = 0.66 if is_dark else 0.48
+        L = 0.67 if is_dark else 0.46
     elif extract_mode == "material":
         C = min(0.20, max(0.10, C * 1.05))
         L = 0.68 if is_dark else 0.48
     elif extract_mode == "monochrome":
-        C = min(0.045, max(0.015, C * 0.25))
-        L = 0.72 if is_dark else 0.44
+        C = min(0.028, max(0.008, C * 0.20))
+        L = 0.76 if is_dark else 0.40
     else:
-        C = min(0.23, max(0.09, C))
-        L = max(0.56, min(0.76, L)) if is_dark else max(0.40, min(0.56, L))
+        min_c = 0.068 if C < 0.035 else 0.09
+        C = min(0.23, max(min_c, C))
+        # Keep dark accents above L=0.62 so mid-dark greens/blues avoid the 4.5:1 contrast saddle
+        L = max(0.62, min(0.76, L)) if is_dark else max(0.38, min(0.54, L))
 
     return rgb_to_hex(oklch_to_rgb((L, C, H)))
 
@@ -982,32 +1035,37 @@ def build_palette_from_colors(
     L_seed, C_seed, H_bg = rgb_to_oklch(hex_to_rgb(background_seed))
     _, C_acc, H_acc = rgb_to_oklch(hex_to_rgb(accent))
 
-    # If background seed is essentially gray, inherit subtle hue from accent
-    surface_hue = H_bg if C_seed >= 0.015 else H_acc
+    # If background seed is essentially gray, inherit subtle hue from accent only when accent is chromatic
+    is_achromatic_theme = C_seed < 0.015 and C_acc < 0.025
+    surface_hue = H_bg if C_seed >= 0.015 else (H_acc if C_acc >= 0.025 else 250.0)
     # Adapt surface chroma to BOTH user tint slider and the wallpaper's actual backdrop richness,
-    # so rich cobalt dusk skylines feel unmistakably twilight-blue while slate highways stay calm.
-    ambient_chroma_boost = min(0.022, C_seed * 0.26)
-    surface_chroma = min(
-        0.054,
-        (0.004 + (0.028 + ambient_chroma_boost) * tint) * max(0.3, min(1.3, sat)),
-    )
+    # while keeping genuine monochrome wallpapers clean neutral graphite/alabaster.
+    if is_achromatic_theme:
+        surface_chroma = min(0.004, max(C_seed, C_acc * 0.35) * max(0.2, tint))
+    else:
+        ambient_chroma_boost = min(0.022, C_seed * 0.26)
+        surface_chroma = min(
+            0.054,
+            (0.004 + (0.028 + ambient_chroma_boost) * tint) * max(0.3, min(1.3, sat)),
+        )
 
     if is_dark:
         # Adaptive dark-theme sweet spot (Tokyo Night / Catppuccin / Rose Pine: L ≈ 0.215–0.258)
-        # instead of crushing every wallpaper down to near-black L=0.175.
+        # with crisp elevation separation between sidebar/panel (-0.020), canvas (0), view (+0.006),
+        # header (+0.018), card (+0.042), and dialog (+0.062).
         bg_L = max(0.215, min(0.258, 0.212 + max(0.0, min(0.55, L_seed - 0.14)) * 0.115))
         background = rgb_to_hex(oklch_to_rgb((bg_L, surface_chroma, surface_hue)))
-        dark_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.020, surface_chroma * 0.92, surface_hue)))
-        darker_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.038, surface_chroma * 0.85, surface_hue)))
+        dark_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.022, surface_chroma * 0.92, surface_hue)))
+        darker_background = rgb_to_hex(oklch_to_rgb((bg_L - 0.040, surface_chroma * 0.85, surface_hue)))
         lighter_background = rgb_to_hex(oklch_to_rgb((bg_L + 0.054, surface_chroma * 1.08, surface_hue)))
 
-        panel_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.016, surface_chroma * 0.95, surface_hue)))
-        header_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.016, surface_chroma * 1.02, surface_hue)))
+        panel_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.022, surface_chroma * 0.95, surface_hue)))
+        header_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.018, surface_chroma * 1.02, surface_hue)))
         window_bg = background
-        view_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.008, surface_chroma * 0.94, surface_hue)))
-        sidebar_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.012, surface_chroma * 0.98, surface_hue)))
-        card_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.040, surface_chroma * 1.06, surface_hue)))
-        dialog_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.060, surface_chroma * 1.08, surface_hue)))
+        view_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.006, surface_chroma * 0.96, surface_hue)))
+        sidebar_bg = rgb_to_hex(oklch_to_rgb((bg_L - 0.020, surface_chroma * 0.96, surface_hue)))
+        card_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.042, surface_chroma * 1.06, surface_hue)))
+        dialog_bg = rgb_to_hex(oklch_to_rgb((bg_L + 0.062, surface_chroma * 1.08, surface_hue)))
         border = rgb_to_hex(oklch_to_rgb((bg_L + 0.105, surface_chroma * 1.02, surface_hue)))
 
         fg_seed = rgb_to_hex(oklch_to_rgb((0.920, min(0.016, surface_chroma * 0.42), surface_hue)))
@@ -1068,9 +1126,10 @@ def build_palette_from_colors(
     muted = ensure_contrast(muted, card_bg, min_ratio=4.5, prefer_lighter=is_dark)
     muted = ensure_contrast(muted, background, min_ratio=4.5, prefer_lighter=is_dark)
 
-    # Mint folder colors harmonized with accent
+    # Mint folder colors harmonized with accent (preserving neutral silver on monochrome themes)
     L_acc, C_a, H_a = rgb_to_oklch(hex_to_rgb(primary))
-    folder_body = rgb_to_hex(oklch_to_rgb((max(0.50, min(0.72, L_acc)), min(0.20, max(0.06, C_a * 0.92)), H_a)))
+    folder_c = C_a * 0.90 if C_a < 0.05 else min(0.20, max(0.06, C_a * 0.92))
+    folder_body = rgb_to_hex(oklch_to_rgb((max(0.50, min(0.72, L_acc)), folder_c, H_a)))
     folder_tab = adjust_lightness(folder_body, -0.11)
     folder_symbol = adjust_lightness(folder_body, -0.24)
 
@@ -1173,12 +1232,24 @@ def extract_palette(
     bg_seed = _select_ambient_backdrop(raw_clusters, is_dark=is_dark)
     bg_lch = rgb_to_oklch(hex_to_rgb(bg_seed))
 
+    max_cluster_chroma = max(
+        (math.hypot(a, b) for (_L, a, b), _w, _area in raw_clusters),
+        default=0.0,
+    )
+    achromatic_source = max_cluster_chroma < 0.012
+
     best_lab = max(
         raw_clusters,
         key=lambda item: _score_accent_cluster(item[0], item[1], extract_mode, bg_lch=bg_lch),
     )[0]
     raw_accent = rgb_to_hex(oklab_to_rgb(best_lab))
-    extracted_accent_hex = _apply_extract_style(raw_accent, extract_mode, saturation, is_dark)
+    extracted_accent_hex = _apply_extract_style(
+        raw_accent,
+        extract_mode,
+        saturation,
+        is_dark,
+        achromatic_source=achromatic_source,
+    )
     _, extracted_chroma, _ = rgb_to_oklch(hex_to_rgb(extracted_accent_hex))
 
     if accent_override:

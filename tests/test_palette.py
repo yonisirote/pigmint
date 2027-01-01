@@ -520,3 +520,70 @@ def test_dark_vibe_captures_ambient_richness_and_focal_accent(tmp_path: Path) ->
     assert 195.0 <= acc_H <= 250.0
     assert acc_C >= 0.07
     assert acc_L >= 0.55
+
+    # Sidebar vs view elevation separation in dark mode (crisp Nemo / IDE pane layering)
+    sb_L = rgb_to_oklch(hex_to_rgb(pal_eclipse.sidebar_bg))[0]
+    vw_L = rgb_to_oklch(hex_to_rgb(pal_eclipse.view_bg))[0]
+    assert vw_L - sb_L >= 0.020
+
+
+def test_monochrome_wallpaper_stays_neutral_while_muted_nature_keeps_hue(tmp_path: Path) -> None:
+    """Pure B&W / matte-black wallpapers stay sleek graphite+silver; foggy muted photos keep hue."""
+    from pigmint.oklab import hex_to_rgb, rgb_to_oklch
+    from pigmint.targets.browsers import _chromium_policy_color
+
+    # 1. Pure monochrome dark ocean texture (zero chroma, C == 0.0)
+    bw = Image.new("RGB", (160, 100), (14, 14, 14))
+    for y in range(100):
+        v = 8 + (y % 24)
+        for x in range(160):
+            bw.putpixel((x, y), (v, v, v))
+    bw_path = tmp_path / "matte_black.png"
+    bw.save(bw_path)
+
+    pal_bw = extract_palette(bw_path, mode="auto")
+    assert pal_bw.mode == "dark"
+    _, bg_c, _ = rgb_to_oklch(hex_to_rgb(pal_bw.background))
+    _, acc_c, _ = rgb_to_oklch(hex_to_rgb(pal_bw.accent))
+    _, fld_c, _ = rgb_to_oklch(hex_to_rgb(pal_bw.folder_body))
+    _, chr_c, _ = rgb_to_oklch(hex_to_rgb(_chromium_policy_color(pal_bw)))
+    assert bg_c < 0.006
+    assert acc_c < 0.015
+    assert fld_c < 0.015
+    assert chr_c < 0.006
+
+    # 2. Foggy muted sage forest (subtle real chroma C ~ 0.018) keeps green/sage hue
+    fog = Image.new("RGB", (160, 100), (52, 66, 62))
+    for y in range(50):
+        for x in range(160):
+            fog.putpixel((x, y), (132, 146, 138))
+    fog_path = tmp_path / "everforest_fog.png"
+    fog.save(fog_path)
+
+    pal_fog = extract_palette(fog_path, mode="dark")
+    _, fog_acc_c, fog_acc_h = rgb_to_oklch(hex_to_rgb(pal_fog.accent))
+    assert fog_acc_c >= 0.055
+    assert 125.0 <= fog_acc_h <= 185.0
+
+
+def test_cohesive_gradient_sky_beats_single_muddy_shadow_cluster(tmp_path: Path) -> None:
+    """Split multi-band blue sky gradients aggregate cohesively instead of losing to brown rocks."""
+    from pigmint.oklab import hex_to_rgb, rgb_to_oklch
+
+    # 60% multi-band blue sky gradient + 40% uniform dark brown rock band
+    img = Image.new("RGB", (180, 120), (62, 56, 46))
+    for y in range(72):
+        t = y / 71.0
+        r = int(42 + 48 * t)
+        g = int(72 + 54 * t)
+        b = int(128 + 56 * t)
+        for x in range(180):
+            img.putpixel((x, y), (r, g, b))
+    p = tmp_path / "alpine_sky.png"
+    img.save(p)
+
+    pal = extract_palette(p, mode="dark")
+    _, bg_c, bg_h = rgb_to_oklch(hex_to_rgb(pal.background))
+    # Backdrop must stay in the cool blue sky sector (~220°-280°), NOT brown rock (~60°-100°)
+    assert 215.0 <= bg_h <= 285.0
+    assert bg_c >= 0.015
